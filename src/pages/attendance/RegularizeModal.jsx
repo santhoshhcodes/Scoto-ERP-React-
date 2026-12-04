@@ -397,8 +397,8 @@ export const RegularizeModal = ({
       finalEarlyPermMinutes = applyEarlyPermission ? Number(earlyPermissionMinutes) : 0;
     } else if (reviewStatus === 'WFH') {
       finalCategory = 'WORK_FROM_HOME';
-      correctedCheckIn = `${targetDate}T09:30:00`;
-      correctedCheckOut = `${targetDate}T${defaultCheckoutTime}:00`;
+      correctedCheckIn = null;
+      correctedCheckOut = null;
       finalEarlyPermMinutes = 0;
     } else if (reviewStatus === 'HALF_DAY') {
       finalCategory = halfDaySlot;

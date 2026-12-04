@@ -1065,12 +1065,20 @@ export const UnifiedMonthlyAttendancePage = () => {
 
                         {/* In Punch */}
                         <td className="px-2 py-2 border-r border-slate-100 text-slate-700 text-center whitespace-nowrap">
-                          {day.in_time || '--:--'}
+                          {parsed.isWfh ? (
+                            <span className="text-cyan-700 font-semibold font-sans text-[10px]">WFH</span>
+                          ) : (
+                            day.in_time || '--:--'
+                          )}
                         </td>
 
                         {/* Out Punch */}
                         <td className="px-2 py-2 border-r border-slate-100 text-slate-700 text-center whitespace-nowrap">
-                          {day.out_time || '--:--'}
+                          {parsed.isWfh ? (
+                            <span className="text-cyan-700 font-semibold font-sans text-[10px]">WFH</span>
+                          ) : (
+                            day.out_time || '--:--'
+                          )}
                         </td>
 
                         {/* Shift */}
@@ -1080,25 +1088,27 @@ export const UnifiedMonthlyAttendancePage = () => {
 
                         {/* Total Duration */}
                         <td className="px-2.5 py-2 border-r border-slate-100 font-semibold text-slate-800 text-center whitespace-nowrap">
-                          {durStr}
+                          {parsed.isWfh ? '--' : durStr}
                         </td>
 
                         {/* Status Column */}
                         <td className="px-2.5 py-2 border-r border-slate-100 font-sans text-center whitespace-nowrap">
                           <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] ${parsed.isOnDuty
-                              ? 'bg-teal-100 text-teal-800 border border-teal-300 font-bold'
-                              : parsed.isOnSite
-                                ? 'bg-sky-100 text-sky-800 border border-sky-300 font-bold'
-                                : day.status === 'Present'
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium'
-                                  : day.status === 'Present (No OutPunch)'
-                                    ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                    : day.status === 'WeeklyOff'
-                                      ? 'bg-slate-100 text-slate-600'
-                                      : isAbsent || parsed.isLop
-                                        ? 'bg-rose-100 text-rose-800 border border-rose-300 font-bold'
-                                        : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                            className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] ${parsed.isWfh
+                              ? 'bg-cyan-100 text-cyan-800 border border-cyan-300 font-bold'
+                              : parsed.isOnDuty
+                                ? 'bg-teal-100 text-teal-800 border border-teal-300 font-bold'
+                                : parsed.isOnSite
+                                  ? 'bg-sky-100 text-sky-800 border border-sky-300 font-bold'
+                                  : day.status === 'Present'
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium'
+                                    : day.status === 'Present (No OutPunch)'
+                                      ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                      : day.status === 'WeeklyOff'
+                                        ? 'bg-slate-100 text-slate-600'
+                                        : isAbsent || parsed.isLop
+                                          ? 'bg-rose-100 text-rose-800 border border-rose-300 font-bold'
+                                          : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
                               }`}
                           >
                             {parsed.statusDisplay}

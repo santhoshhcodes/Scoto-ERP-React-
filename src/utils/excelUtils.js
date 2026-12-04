@@ -27,7 +27,41 @@ export const formatMinutesToHM = (minutes, fallback = '0m') => {
 };
 
 /**
- * Exports JSON data to an styled/clean Excel file (.xlsx)
+ * Sanitizes a filename so it is valid on Windows, macOS, and Linux.
+ */
+const sanitizeFileName = (name = 'export') => {
+  const withoutControl = Array.from(String(name || 'export'))
+    .map((ch) => (ch.charCodeAt(0) < 32 ? '_' : ch))
+    .join('');
+  return withoutControl
+    .replace(/[<>:"/\\|?*]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[.\s_]+|[.\s_]+$/g, '')
+    .slice(0, 180) || 'export';
+};
+
+/**
+ * Sanitizes a worksheet tab name per OOXML / Excel rules (<= 31 chars, no \ / ? * [ ] :).
+ */
+const sanitizeSheetName = (name = 'Sheet1') => {
+  return String(name || 'Sheet1')
+    .replace(/[\\/?*[\]:]/g, '_')
+    .trim()
+    .slice(0, 31) || 'Sheet1';
+};
+
+/**
+ * Returns local YYYY-MM-DD date string without UTC off-by-one shifts.
+ */
+const getLocalIsoDate = (d = new Date()) => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+/**
+ * Exports JSON data to a clean Excel file (.xlsx) compatible with all Excel/LibreOffice/WPS versions
  * @param {Array<Object>} data - Array of row objects
  * @param {string} fileName - Destination filename (without .xlsx extension)
  * @param {string} sheetName - Worksheet name
@@ -47,16 +81,22 @@ export const exportToExcel = (data, fileName = 'export', sheetName = 'Sheet1') =
       key.length,
       ...data.map((row) => (row[key] !== undefined && row[key] !== null ? String(row[key]).length : 0))
     );
-    return { wch: Math.min(Math.max(maxLen + 4, 12), 40) };
+    return { wch: Math.min(Math.max(maxLen + 4, 12), 45) };
   });
   worksheet['!cols'] = colWidths;
 
   // Create workbook and append sheet
   const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
+  workbook.Props = {
+    Title: sanitizeFileName(fileName),
+    Author: 'SCOTO ERP',
+    CreatedDate: new Date(),
+  };
+  XLSX.utils.book_append_sheet(workbook, worksheet, sanitizeSheetName(sheetName));
 
-  // Write and download
-  XLSX.writeFile(workbook, `${fileName}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  // Write and download in standard compressed OOXML .xlsx format
+  const safeFile = `${sanitizeFileName(fileName)}_${getLocalIsoDate()}.xlsx`;
+  XLSX.writeFile(workbook, safeFile, { bookType: 'xlsx', compression: true });
 };
 
 /**
@@ -103,28 +143,76 @@ export const downloadExcelTemplate = (sampleRows, fileName = 'template', sheetNa
   }));
 
   const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
-  XLSX.writeFile(workbook, `${fileName}_Template.xlsx`);
+  XLSX.utils.book_append_sheet(workbook, worksheet, sanitizeSheetName(sheetName));
+  XLSX.writeFile(workbook, `${sanitizeFileName(fileName)}_Template.xlsx`, {
+    bookType: 'xlsx',
+    compression: true,
+  });
 };
 
 import ExcelJS from 'exceljs';
 
 /**
- * Helper to download an ExcelJS workbook in the browser
+ * Creates a standard OOXML ExcelJS workbook with metadata compatible across
+ * Microsoft Excel (2007–365 on Windows/macOS), LibreOffice Calc, WPS Office, and Google Sheets.
+ */
+const createStandardWorkbook = () => {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'SCOTO ERP';
+  workbook.lastModifiedBy = 'SCOTO ERP';
+  workbook.created = new Date();
+  workbook.modified = new Date();
+  workbook.calcProperties = { fullCalcOnLoad: true };
+  workbook.views = [
+    {
+      x: 0,
+      y: 0,
+      width: 10000,
+      height: 20000,
+      firstSheet: 0,
+      activeTab: 0,
+      visibility: 'visible',
+    },
+  ];
+  return workbook;
+};
+
+/**
+ * Standard A4 landscape page setup that fits cleanly across Windows print drivers & viewers.
+ */
+const STANDARD_PAGE_SETUP = {
+  orientation: 'landscape',
+  paperSize: 9, // A4
+  fitToPage: true,
+  fitToWidth: 1,
+  fitToHeight: 0,
+};
+
+/**
+ * Helper to download an ExcelJS workbook reliably across all Windows & desktop browsers
  */
 const saveWorkbook = async (workbook, fileName) => {
   const buffer = await workbook.xlsx.writeBuffer();
-  const blob = new Blob([buffer], {
+  const safeName = `${sanitizeFileName(fileName)}.xlsx`;
+  const blob = new Blob([new Uint8Array(buffer)], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
+
+  if (typeof window !== 'undefined' && window.navigator && typeof window.navigator.msSaveOrOpenBlob === 'function') {
+    window.navigator.msSaveOrOpenBlob(blob, safeName);
+    return;
+  }
+
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
+  anchor.style.display = 'none';
   anchor.href = url;
-  anchor.download = `${fileName}.xlsx`;
+  anchor.download = safeName;
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
+  // Delay revoking object URL so Windows Edge/Chrome/Firefox finish reading the blob
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
 };
 
 /**
@@ -294,9 +382,9 @@ export const parseDayDetails = (day = {}, employeeMeta = {}) => {
   const isMissingOutPunch = hasInPunch && !hasOutPunch;
 
   // 3. Late Minutes (Preserve and show minutes even when penalty is waived)
-  // Crucial eSSL rule: if employee had checkout only (no in-punch), do NOT penalize as late!
+  // Crucial eSSL rule: if employee had checkout only (no in-punch), or WFH/OD/On-Site/Holiday/WO, do NOT penalize as late!
   let lateMins = 0;
-  if (!isCheckoutOnly) {
+  if (!isCheckoutOnly && !isWfh && !isOnDuty && !isOnSite && !isHoliday && !isWeeklyOff) {
     if (day.late_minutes !== undefined && day.late_minutes !== null && day.late_minutes !== '') {
       lateMins = Number(day.late_minutes) || 0;
     } else if (day.late_mins !== undefined && day.late_mins !== null) {
@@ -368,7 +456,7 @@ export const parseDayDetails = (day = {}, employeeMeta = {}) => {
       remLower.includes('fine confirmed') ||
       (remLower.includes('fine') && !remLower.includes('waived') && !remLower.includes('no fine')));
 
-  // 6. Leave & Over-Leave categorization
+  // 6. Leave & LOP categorization (No "Over-Leave" / "Absent (Over)" text in Excel)
   const isLop =
     status === 'LOP' ||
     statusLower.includes('loss of pay') ||
@@ -403,7 +491,7 @@ export const parseDayDetails = (day = {}, employeeMeta = {}) => {
     leaveDisplay = 'LOP';
     isOverLeave = true;
   } else if (isAbsent) {
-    leaveDisplay = 'Absent (Over)';
+    leaveDisplay = '--';
     isOverLeave = true;
   } else if (isCasualLeave) {
     leaveDisplay = 'CL';
@@ -489,38 +577,43 @@ export const parseDayDetails = (day = {}, employeeMeta = {}) => {
     if (m) earlyPermMins = parseInt(m[1], 10);
   }
 
-  if (day.early_exit_minutes !== undefined && day.early_exit_minutes !== null && day.early_exit_minutes !== '') {
-    earlyExitMins = Number(day.early_exit_minutes) || 0;
-    isEarlyExit = earlyExitMins > 0;
-  } else if (remLower.includes('early exit:')) {
-    const m = remarks.match(/Early Exit:\s*(\d+)m/i);
-    if (m) {
-      earlyExitMins = parseInt(m[1], 10);
+  const isEarlyExitExempt =
+    isWfh || isOnDuty || isOnSite || isHoliday || isWeeklyOff || isHalfDay || isLop || isAbsent || isCasualLeave || isCompOff;
+
+  if (!isEarlyExitExempt) {
+    if (day.early_exit_minutes !== undefined && day.early_exit_minutes !== null && day.early_exit_minutes !== '') {
+      earlyExitMins = Number(day.early_exit_minutes) || 0;
       isEarlyExit = earlyExitMins > 0;
-    }
-  } else if (hasOutPunch && !isWfh && !isOnDuty && !isOnSite && !isHoliday && !isWeeklyOff) {
-    let schedTime = day.scheduled_checkout || employeeMeta.scheduled_checkout || employeeMeta.shift_end_time;
-    if (!schedTime && employeeMeta.getEmployeeCheckoutTime) {
-      schedTime = employeeMeta.getEmployeeCheckoutTime(day.employee_code || employeeMeta.employee_code);
-    }
-    if (!schedTime) {
-      schedTime = '19:30';
-    }
-    const [schedH, schedM] = schedTime.split(':').map(Number);
-    const schedTotalMins = (isNaN(schedH) ? 19 : schedH) * 60 + (isNaN(schedM) ? 30 : schedM);
-
-    // Evening Early-Exit Permission: calculate permitted checkout from actual office closing time (18:30 / 6:30 PM = 1110 mins).
-    // e.g. 30m permission -> allowed exit from 18:00 (6:00 PM). Exits before 18:00 receive early exit penalty.
-    // Without evening permission: employees must follow assigned checkout time (19:30 or 18:45).
-    const baseExitMins = earlyPermMins > 0 ? (18 * 60 + 30) : schedTotalMins;
-    const allowedExitMins = Math.max(0, baseExitMins - earlyPermMins);
-
-    const [outH, outM] = outTimeStr.split(':').map(Number);
-    if (!isNaN(outH) && !isNaN(outM)) {
-      const outTotalMins = outH * 60 + outM;
-      if (outTotalMins < allowedExitMins) {
-        earlyExitMins = allowedExitMins - outTotalMins;
+    } else if (remLower.includes('early exit:')) {
+      const m = remarks.match(/Early Exit:\s*(\d+)m/i);
+      if (m) {
+        earlyExitMins = parseInt(m[1], 10);
         isEarlyExit = earlyExitMins > 0;
+      }
+    } else if (hasOutPunch) {
+      let schedTime = day.scheduled_checkout || employeeMeta.scheduled_checkout || employeeMeta.shift_end_time;
+      if (!schedTime && employeeMeta.getEmployeeCheckoutTime) {
+        schedTime = employeeMeta.getEmployeeCheckoutTime(day.employee_code || employeeMeta.employee_code);
+      }
+      if (!schedTime) {
+        schedTime = '19:30';
+      }
+      const [schedH, schedM] = schedTime.split(':').map(Number);
+      const schedTotalMins = (isNaN(schedH) ? 19 : schedH) * 60 + (isNaN(schedM) ? 30 : schedM);
+
+      // Evening Early-Exit Permission: calculate permitted checkout from actual office closing time (18:30 / 6:30 PM = 1110 mins).
+      // e.g. 30m permission -> allowed exit from 18:00 (6:00 PM). Exits before 18:00 receive early exit penalty.
+      // Without evening permission: employees must follow assigned checkout time (19:30 or 18:45).
+      const baseExitMins = earlyPermMins > 0 ? (18 * 60 + 30) : schedTotalMins;
+      const allowedExitMins = Math.max(0, baseExitMins - earlyPermMins);
+
+      const [outH, outM] = outTimeStr.split(':').map(Number);
+      if (!isNaN(outH) && !isNaN(outM)) {
+        const outTotalMins = outH * 60 + outM;
+        if (outTotalMins < allowedExitMins) {
+          earlyExitMins = allowedExitMins - outTotalMins;
+          isEarlyExit = earlyExitMins > 0;
+        }
       }
     }
   }
@@ -555,6 +648,7 @@ export const parseDayDetails = (day = {}, employeeMeta = {}) => {
     isAbsent,
     isCasualLeave,
     isHalfDay,
+    isWfh,
     isOnDuty,
     isOnSite,
     isHoliday,
@@ -570,8 +664,295 @@ export const parseDayDetails = (day = {}, employeeMeta = {}) => {
 };
 
 /**
+ * Shared helper to render an employee's day rows and accurate bottom overview
+ * for both Individual and Overall structured attendance Excel reports.
+ */
+const renderEmployeeAttendanceBlock = (worksheet, employee, startRow, headers) => {
+  let currRow = startRow;
+
+  // Table Column Headers (Dark borders around each cell)
+  const headerRow = worksheet.getRow(currRow);
+  headerRow.height = 24;
+  headers.forEach((h, idx) => {
+    const cell = headerRow.getCell(idx + 1);
+    cell.value = h;
+    cell.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+    cell.alignment = {
+      horizontal: idx < 12 ? 'center' : 'left',
+      vertical: 'middle',
+    };
+    cell.border = darkBorder;
+  });
+  currRow++;
+
+  let totalPermMins = 0;
+  let totalEarlyPermMins = 0;
+  let totalEarlyExitMins = 0;
+  let totalLateMins = 0;
+  let totalFineAmt = 0;
+  let finesCount = 0;
+  let lateDaysCount = 0;
+  let earlyExitDaysCount = 0;
+  let permDaysCount = 0;
+  let earlyPermDaysCount = 0;
+
+  // Mutually exclusive day counts reconciled directly from the rendered rows
+  let presentDaysCount = 0;
+  let wfhDaysCount = 0;
+  let onDutyDaysCount = 0;
+  let onSiteDaysCount = 0;
+  let halfDaysCount = 0;
+  let leavesDaysCount = 0;
+  let compOffDaysCount = 0;
+  let lopDaysCount = 0;
+  let holidayDaysCount = 0;
+  let absentDaysCount = 0;
+  let weeklyOffDaysCount = 0;
+
+  // Day by day rows with separated columns & distinct highlights
+  (employee.days || []).forEach((day) => {
+    const row = worksheet.getRow(currRow);
+    const dateVal = formatReportDateStr(day.date || day.date_str);
+    const shift = day.shift || 'GS';
+    const rawStatus = String(day.status || 'Present').trim();
+    const isFutureRow = rawStatus === '-';
+
+    const parsed = parseDayDetails(day, employee);
+
+    const inTime = parsed.isWfh ? '--' : (day.in_time || '');
+    const outTime = parsed.isWfh ? '--' : (day.out_time || '');
+    const totalDuration = parsed.isWfh ? '--' : (day.total_duration || day.duration_str || '00:00');
+
+    if (!isFutureRow) {
+      if (parsed.isWfh) {
+        wfhDaysCount++;
+        presentDaysCount++;
+      } else if (parsed.isOnDuty) {
+        onDutyDaysCount++;
+        presentDaysCount++;
+      } else if (parsed.isOnSite) {
+        onSiteDaysCount++;
+        presentDaysCount++;
+      } else if (parsed.isHoliday) {
+        holidayDaysCount++;
+      } else if (parsed.isWeeklyOff) {
+        weeklyOffDaysCount++;
+      } else if (parsed.isLop) {
+        lopDaysCount++;
+      } else if (parsed.isAbsent) {
+        absentDaysCount++;
+      } else if (parsed.isCasualLeave) {
+        leavesDaysCount++;
+      } else if (parsed.isCompOff) {
+        compOffDaysCount++;
+      } else if (parsed.isHalfDay) {
+        halfDaysCount++;
+      } else {
+        presentDaysCount++;
+      }
+    }
+
+    if (parsed.permMins > 0) {
+      totalPermMins += parsed.permMins;
+      permDaysCount++;
+    }
+    if (parsed.earlyPermMins > 0) {
+      totalEarlyPermMins += parsed.earlyPermMins;
+      earlyPermDaysCount++;
+    }
+    if (parsed.lateMins > 0) {
+      lateDaysCount++;
+      totalLateMins += parsed.lateMins;
+    }
+    if (parsed.earlyExitMins > 0) {
+      earlyExitDaysCount++;
+      totalEarlyExitMins += parsed.earlyExitMins;
+    }
+    if (parsed.fineAmt > 0 || parsed.isFineConfirmed) {
+      totalFineAmt += parsed.fineAmt;
+      finesCount++;
+    }
+
+    const rowValues = [
+      dateVal,
+      inTime,
+      outTime,
+      shift,
+      totalDuration,
+      parsed.statusDisplay,
+      parsed.leaveDisplay,
+      parsed.lateDisplay,
+      parsed.permDisplay,
+      parsed.earlyExitDisplay,
+      parsed.earlyPermDisplay,
+      parsed.fineAmt > 0 ? parsed.fineAmt : parsed.fineDisplay,
+      parsed.cleanedRemarks || '--',
+    ];
+
+    const remarksText = String(parsed.cleanedRemarks || '--');
+    row.height = remarksText.length > 34 ? 28 : 20;
+
+    rowValues.forEach((val, idx) => {
+      const cell = row.getCell(idx + 1);
+      cell.value = val;
+      cell.font = { name: 'Arial', size: 9 };
+      cell.alignment = {
+        horizontal: idx < 12 ? 'center' : 'left',
+        vertical: 'middle',
+        wrapText: idx === 12,
+      };
+      cell.border = darkBorder;
+
+      // 1. Status Column
+      if (idx === 5) {
+        if (parsed.isWfh) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0F7FA' } };
+          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF0E7490' } };
+        } else if (parsed.isOnDuty) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCCFBF1' } };
+          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF0F766E' } };
+        } else if (parsed.isOnSite) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0F2FE' } };
+          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF0369A1' } };
+        } else if (rawStatus === 'Holiday' || parsed.isHoliday) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8FF' } };
+          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF6B21A8' } };
+        } else if (rawStatus === 'Present' || rawStatus === 'Present (No OutPunch)') {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF166534' } };
+        } else if (rawStatus === 'WeeklyOff' || rawStatus === 'WO') {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+          cell.font = { name: 'Arial', size: 9, color: { argb: 'FF64748B' } };
+        } else if (rawStatus === 'Absent' || rawStatus === 'LOP' || parsed.isAbsent || parsed.isLop) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF991B1B' } };
+        } else if (parsed.isHalfDay) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEDD5' } };
+          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF9A3412' } };
+        }
+      }
+
+      // 2. Leave / LOP Column: Highlight LOP in Soft Red, Holiday/Leave/Half Day in Soft Purple (no Over-Leave)
+      if (idx === 6 && parsed.leaveDisplay !== '--') {
+        if (parsed.isLop) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FFB91C1C' } };
+        } else {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8FF' } };
+          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF6B21A8' } };
+        }
+      }
+
+      // 3. Late Column
+      if (idx === 7 && parsed.lateMins > 0) {
+        if (parsed.fineAmt > 0 || parsed.isFineConfirmed) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FFB91C1C' } };
+        } else if (parsed.isWaived) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+          cell.font = { name: 'Arial', size: 9, color: { argb: 'FF475569' } };
+        } else {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEDD5' } };
+          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF9A3412' } };
+        }
+      }
+
+      // 4. Late Perm Column
+      if (idx === 8 && parsed.permMins > 0) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
+        cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF3730A3' } };
+      }
+
+      // 5. Early Exit Column
+      if (idx === 9 && parsed.earlyExitMins > 0) {
+        if (parsed.fineAmt > 0 || parsed.isFineConfirmed) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF991B1B' } };
+        } else if (parsed.isWaived) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+          cell.font = { name: 'Arial', size: 9, color: { argb: 'FF475569' } };
+        } else {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFE4E6' } };
+          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF9F1239' } };
+        }
+      }
+
+      // 6. Early Perm Column
+      if (idx === 10 && parsed.earlyPermMins > 0) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8FF' } };
+        cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF6B21A8' } };
+      }
+
+      // 7. Fine Column
+      if (idx === 11) {
+        if (parsed.fineAmt > 0) {
+          cell.numFmt = '"INR "#,##0';
+        }
+        if (parsed.fineAmt > 0 || parsed.isFineConfirmed) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+          cell.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFDC2626' } };
+        } else if (parsed.isWaived) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
+          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF047857' } };
+        }
+      }
+    });
+
+    currRow++;
+  });
+
+  // Bottom Summary Row: Reconciled counts (No Over-Leave)
+  const totalDur = employee.total_duration_formatted || employee.total_duration_str || '0 Hrs 0 Min';
+  const totalPermDuration = totalPermMins > 0 ? formatMinutesToHM(totalPermMins) : '0m';
+  const totalEarlyPermDuration = totalEarlyPermMins > 0 ? formatMinutesToHM(totalEarlyPermMins) : '0m';
+
+  const hasAlert = lopDaysCount > 0 || absentDaysCount > 0 || totalFineAmt > 0;
+
+  worksheet.mergeCells(`A${currRow}:M${currRow}`);
+  const summaryCell = worksheet.getCell(`A${currRow}`);
+
+  let summaryText = `Total Duration=${totalDur} , PresentDays=${presentDaysCount}`;
+  if (wfhDaysCount > 0) summaryText += ` , WFH=${wfhDaysCount}`;
+  if (onDutyDaysCount > 0) summaryText += ` , On Duty=${onDutyDaysCount}`;
+  if (onSiteDaysCount > 0) summaryText += ` , On Site=${onSiteDaysCount}`;
+  if (halfDaysCount > 0) summaryText += ` , Half Days=${halfDaysCount}`;
+  summaryText += ` , Leaves=${leavesDaysCount}`;
+  if (compOffDaysCount > 0) summaryText += ` , Comp Off=${compOffDaysCount}`;
+  if (lopDaysCount > 0) summaryText += ` , LOP=${lopDaysCount}`;
+  summaryText += ` , Holiday=${holidayDaysCount} , AbsentDays=${absentDaysCount} , Weekly Off=${weeklyOffDaysCount}`;
+  if (lateDaysCount > 0) summaryText += ` , Late Days=${lateDaysCount} (${formatMinutesToHM(totalLateMins)})`;
+  if (earlyExitDaysCount > 0) summaryText += ` , Early Exit Days=${earlyExitDaysCount} (${formatMinutesToHM(totalEarlyExitMins)})`;
+  if (permDaysCount > 0) summaryText += ` , Late Perms=${permDaysCount} (${totalPermDuration})`;
+  if (earlyPermDaysCount > 0) summaryText += ` , Early Perms=${earlyPermDaysCount} (${totalEarlyPermDuration})`;
+  if (finesCount > 0) summaryText += ` , Confirmed Fines=${finesCount} (INR ${totalFineAmt})`;
+
+  summaryCell.value = summaryText;
+  summaryCell.font = {
+    name: 'Arial',
+    size: 10,
+    bold: true,
+    color: { argb: hasAlert ? 'FF991B1B' : 'FF0F172A' },
+  };
+  summaryCell.fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: hasAlert ? 'FFFEE2E2' : 'FFF8FAFC' },
+  };
+  summaryCell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+  worksheet.getRow(currRow).height = summaryText.length > 140 ? 34 : 26;
+
+  for (let c = 1; c <= 13; c++) {
+    worksheet.getRow(currRow).getCell(c).border = darkBorder;
+  }
+  currRow++;
+
+  return currRow;
+};
+
+/**
  * Export a Single Employee's Monthly Day-by-Day Attendance Report in structured format
- * with separate columns for Present, Leave/Over-Leave, Permission Hours, Late Coming, and Fine Amount (Red Highlighted)
+ * with separate columns for Present, Leave / LOP, Permission Hours, Late Coming, and Fine Amount (Red Highlighted)
  */
 export const exportETimeTrackLiteIndividualReport = async (employee, meta = {}) => {
   if (!employee || !employee.days) {
@@ -582,26 +963,26 @@ export const exportETimeTrackLiteIndividualReport = async (employee, meta = {}) 
   const dateRangeStr = resolveDateRange(meta, employee);
   const printedOn = resolvePrintedOn(meta);
 
-  const workbook = new ExcelJS.Workbook();
-  const worksheet = workbook.addWorksheet('Attendance_Summary', {
-    pageSetup: { orientation: 'landscape', fitToPage: true },
+  const workbook = createStandardWorkbook();
+  const worksheet = workbook.addWorksheet(sanitizeSheetName('Attendance_Summary'), {
+    pageSetup: STANDARD_PAGE_SETUP,
   });
 
-  // Compact columns with short forms
+  // Structured columns sized cleanly to prevent ### or clipped labels on any Excel viewer
   worksheet.columns = [
-    { key: 'col1', width: 12 },  // Date
-    { key: 'col2', width: 8 },   // In
-    { key: 'col3', width: 8 },   // Out
-    { key: 'col4', width: 8 },   // Shift
-    { key: 'col5', width: 9 },   // Total
-    { key: 'col6', width: 11 },  // Status (Present / On Duty / On Site / WO / Absent)
-    { key: 'col7', width: 12 },  // Leave / LOP
-    { key: 'col8', width: 12 },  // Late
-    { key: 'col9', width: 10 },  // Late Perm
-    { key: 'col10', width: 12 }, // Early Exit
-    { key: 'col11', width: 10 }, // Early Perm
-    { key: 'col12', width: 11 }, // Fine
-    { key: 'col13', width: 22 }, // Remarks
+    { key: 'col1', width: 13 },  // Date
+    { key: 'col2', width: 10 },  // In
+    { key: 'col3', width: 10 },  // Out
+    { key: 'col4', width: 12 },  // Shift
+    { key: 'col5', width: 10 },  // Total
+    { key: 'col6', width: 13 },  // Status (Present / WFH / On Duty / On Site / WO / Absent)
+    { key: 'col7', width: 13 },  // Leave / LOP
+    { key: 'col8', width: 16 },  // Late
+    { key: 'col9', width: 11 },  // Late Perm
+    { key: 'col10', width: 16 }, // Early Exit
+    { key: 'col11', width: 11 }, // Early Perm
+    { key: 'col12', width: 12 }, // Fine
+    { key: 'col13', width: 34 }, // Remarks
   ];
 
   let currRow = 1;
@@ -665,7 +1046,6 @@ export const exportETimeTrackLiteIndividualReport = async (employee, meta = {}) 
   empNameCell.alignment = { horizontal: 'left', vertical: 'middle' };
   currRow++;
 
-  // Row 6: Table Column Headers (Short Forms, Dark borders around each cell)
   const headers = [
     'Date',
     'In',
@@ -681,241 +1061,8 @@ export const exportETimeTrackLiteIndividualReport = async (employee, meta = {}) 
     'Fine',
     'Remarks',
   ];
-  const headerRow = worksheet.getRow(currRow);
-  headers.forEach((h, idx) => {
-    const cell = headerRow.getCell(idx + 1);
-    cell.value = h;
-    cell.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
-    cell.alignment = {
-      horizontal: idx < 12 ? 'center' : 'left',
-      vertical: 'middle',
-    };
-    cell.border = darkBorder;
-  });
-  currRow++;
 
-  let totalPermMins = 0;
-  let totalEarlyPermMins = 0;
-  let totalEarlyExitMins = 0;
-  let totalLateMins = 0;
-  let totalFineAmt = 0;
-  let finesCount = 0;
-  let lateDaysCount = 0;
-  let earlyExitDaysCount = 0;
-  let permDaysCount = 0;
-  let earlyPermDaysCount = 0;
-  let overLeaveDaysCount = 0;
-  let halfDaysCount = 0;
-  let onDutyDaysCount = 0;
-  let onSiteDaysCount = 0;
-
-  // Rows 7+: Day by day rows with separated columns & distinct highlights
-  (employee.days || []).forEach((day) => {
-    const row = worksheet.getRow(currRow);
-    const dateVal = formatReportDateStr(day.date || day.date_str);
-    const inTime = day.in_time || '';
-    const outTime = day.out_time || '';
-    const shift = day.shift || 'GS';
-    const totalDuration = day.total_duration || day.duration_str || '00:00';
-    const status = day.status || 'Present';
-
-    const parsed = parseDayDetails(day, employee);
-
-    if (parsed.isOnDuty) onDutyDaysCount++;
-    if (parsed.isOnSite) onSiteDaysCount++;
-    if (parsed.permMins > 0) {
-      totalPermMins += parsed.permMins;
-      permDaysCount++;
-    }
-    if (parsed.earlyPermMins > 0) {
-      totalEarlyPermMins += parsed.earlyPermMins;
-      earlyPermDaysCount++;
-    }
-    if (parsed.lateMins > 0) {
-      lateDaysCount++;
-      totalLateMins += parsed.lateMins;
-    }
-    if (parsed.earlyExitMins > 0) {
-      earlyExitDaysCount++;
-      totalEarlyExitMins += parsed.earlyExitMins;
-    }
-    if (parsed.fineAmt > 0 || parsed.isFineConfirmed) {
-      totalFineAmt += parsed.fineAmt;
-      finesCount++;
-    }
-    if (parsed.isOverLeave) {
-      overLeaveDaysCount++;
-    }
-    if (parsed.isHalfDay) {
-      halfDaysCount++;
-    }
-
-    const rowValues = [
-      dateVal,
-      inTime,
-      outTime,
-      shift,
-      totalDuration,
-      parsed.statusDisplay,
-      parsed.leaveDisplay,
-      parsed.lateDisplay,
-      parsed.permDisplay,
-      parsed.earlyExitDisplay,
-      parsed.earlyPermDisplay,
-      parsed.fineDisplay,
-      parsed.cleanedRemarks || '--',
-    ];
-
-    rowValues.forEach((val, idx) => {
-      const cell = row.getCell(idx + 1);
-      cell.value = val;
-      cell.font = { name: 'Arial', size: 9 };
-      cell.alignment = {
-        horizontal: idx < 12 ? 'center' : 'left',
-        vertical: 'middle',
-      };
-      cell.border = darkBorder;
-
-      // Color rules for quick identification:
-
-      // 1. Status Column: On Duty (Soft Teal), On Site (Soft Sky Blue), Holiday (Soft Purple), Present (Soft Green), WO (Muted Slate), Absent/LOP (Soft Red)
-      if (idx === 5) {
-        if (parsed.isOnDuty) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCCFBF1' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF0F766E' } };
-        } else if (parsed.isOnSite) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0F2FE' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF0369A1' } };
-        } else if (status === 'Holiday' || parsed.isHoliday) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8FF' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF6B21A8' } };
-        } else if (status === 'Present' || status === 'Present (No OutPunch)') {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF166534' } };
-        } else if (status === 'WeeklyOff' || status === 'WO') {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
-          cell.font = { name: 'Arial', size: 9, color: { argb: 'FF64748B' } };
-        } else if (status === 'Absent' || status === 'LOP' || parsed.isAbsent || parsed.isLop) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF991B1B' } };
-        }
-      }
-
-      // 2. Leave / LOP Column: Highlight Over-Leave in RED, Holiday in Soft Purple!
-      if (idx === 6 && parsed.leaveDisplay !== '--') {
-        if (parsed.isHoliday) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8FF' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF6B21A8' } };
-        } else if (parsed.isOverLeave) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FFB91C1C' } };
-        } else {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8FF' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF6B21A8' } };
-        }
-      }
-
-      // 3. Late Column: Show minutes even for Waived; highlight Red if fine, Amber if normal late, Slate if waived
-      if (idx === 7 && parsed.lateMins > 0) {
-        if (parsed.fineAmt > 0 || parsed.isFineConfirmed) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FFB91C1C' } };
-        } else if (parsed.isWaived) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
-          cell.font = { name: 'Arial', size: 9, color: { argb: 'FF475569' } };
-        } else {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEDD5' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF9A3412' } };
-        }
-      }
-
-      // 4. Late Perm Column
-      if (idx === 8 && parsed.permMins > 0) {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
-        cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF3730A3' } };
-      }
-
-      // 5. Early Exit Column (Bold Red for early exits, slate if waived)
-      if (idx === 9 && parsed.earlyExitMins > 0) {
-        if (parsed.fineAmt > 0 || parsed.isFineConfirmed) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF991B1B' } };
-        } else if (parsed.isWaived) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
-          cell.font = { name: 'Arial', size: 9, color: { argb: 'FF475569' } };
-        } else {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFE4E6' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF9F1239' } };
-        }
-      }
-
-      // 6. Early Perm Column
-      if (idx === 10 && parsed.earlyPermMins > 0) {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8FF' } };
-        cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF6B21A8' } };
-      }
-
-      // 7. Fine Column: RED SHOW HIGHLIGHT for Fines; Soft Green for Waived
-      if (idx === 11) {
-        if (parsed.fineAmt > 0 || parsed.isFineConfirmed) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-          cell.font = { name: 'Arial', size: 9.5, bold: true, color: { argb: 'FFDC2626' } };
-        } else if (parsed.isWaived) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF047857' } };
-        }
-      }
-    });
-
-    currRow++;
-  });
-
-  // Summary Row: Total Duration, PresentDays, On Duty, On Site, Leaves, Over-Leave, Holiday, AbsentDays, Weekly Off, Late, Early Exit, Permissions, Fines
-  const totalDur = employee.total_duration_formatted || employee.total_duration_str || '0 Hrs 0 Min';
-  const presentDays = employee.present_days ?? 0;
-  const leaves = employee.leaves ?? employee.leave_days ?? 0;
-  const holiday = employee.holiday ?? employee.holiday_days ?? 0;
-  const absentDays = employee.absent_days ?? 0;
-  const weeklyOff = employee.weekly_off ?? employee.weekly_off_days ?? 0;
-  const totalPermDuration = totalPermMins > 0 ? formatMinutesToHM(totalPermMins) : '0m';
-  const totalEarlyPermDuration = totalEarlyPermMins > 0 ? formatMinutesToHM(totalEarlyPermMins) : '0m';
-
-  const hasAlert = overLeaveDaysCount > 0 || absentDays > 0 || totalFineAmt > 0;
-
-  worksheet.mergeCells(`A${currRow}:M${currRow}`);
-  const summaryCell = worksheet.getCell(`A${currRow}`);
-
-  let summaryText = `Total Duration=${totalDur} , PresentDays=${presentDays}`;
-  if (onDutyDaysCount > 0) summaryText += ` , On Duty=${onDutyDaysCount}`;
-  if (onSiteDaysCount > 0) summaryText += ` , On Site=${onSiteDaysCount}`;
-  summaryText += ` , Leaves=${leaves}`;
-  if (overLeaveDaysCount > 0) summaryText += ` [Over-Leave=${overLeaveDaysCount}]`;
-  summaryText += ` , Holiday=${holiday} , AbsentDays=${absentDays} , Weekly Off=${weeklyOff}`;
-  if (lateDaysCount > 0) summaryText += ` , Late Days=${lateDaysCount} (${formatMinutesToHM(totalLateMins)})`;
-  if (earlyExitDaysCount > 0) summaryText += ` , Early Exit Days=${earlyExitDaysCount} (${formatMinutesToHM(totalEarlyExitMins)})`;
-  if (permDaysCount > 0) summaryText += ` , Late Perms=${permDaysCount} (${totalPermDuration})`;
-  if (earlyPermDaysCount > 0) summaryText += ` , Early Perms=${earlyPermDaysCount} (${totalEarlyPermDuration})`;
-  if (finesCount > 0) summaryText += ` , Confirmed Fines=${finesCount} (₹${totalFineAmt})`;
-
-  summaryCell.value = summaryText;
-  summaryCell.font = {
-    name: 'Arial',
-    size: 9.5,
-    bold: true,
-    color: { argb: hasAlert ? 'FF991B1B' : 'FF0F172A' },
-  };
-  summaryCell.fill = {
-    type: 'pattern',
-    pattern: 'solid',
-    fgColor: { argb: hasAlert ? 'FFFEE2E2' : 'FFF8FAFC' },
-  };
-  summaryCell.alignment = { horizontal: 'left', vertical: 'middle' };
-
-  for (let c = 1; c <= 13; c++) {
-    worksheet.getRow(currRow).getCell(c).border = darkBorder;
-  }
-  currRow++;
+  renderEmployeeAttendanceBlock(worksheet, employee, currRow, headers);
 
   const cleanName = (employee.employee_name || 'Employee').replace(/[^a-zA-Z0-9_-]/g, '_');
   await saveWorkbook(workbook, `Monthly_Attendance_${employee.employee_code}_${cleanName}`);
@@ -923,7 +1070,7 @@ export const exportETimeTrackLiteIndividualReport = async (employee, meta = {}) 
 
 /**
  * Export All Employees Monthly Attendance Report matching structured multi-block format
- * with separate columns for Present, Leave/Over-Leave, Permission Hours, Late Coming, and Fine Amount (Red Highlighted)
+ * with separate columns for Present, Leave / LOP, Permission Hours, Late Coming, and Fine Amount (Red Highlighted)
  */
 export const exportETimeTrackLiteOverallReport = async (reportData, fileName = 'Daily_Attendance_Report_Summary') => {
   if (!reportData || !reportData.employees || !reportData.employees.length) {
@@ -934,26 +1081,26 @@ export const exportETimeTrackLiteOverallReport = async (reportData, fileName = '
   const dateRangeStr = resolveDateRange(reportData);
   const printedOn = resolvePrintedOn(reportData);
 
-  const workbook = new ExcelJS.Workbook();
-  const worksheet = workbook.addWorksheet('Attendance_Summary', {
-    pageSetup: { orientation: 'landscape', fitToPage: true },
+  const workbook = createStandardWorkbook();
+  const worksheet = workbook.addWorksheet(sanitizeSheetName('Attendance_Summary'), {
+    pageSetup: STANDARD_PAGE_SETUP,
   });
 
-  // Compact columns with short forms
+  // Structured columns sized cleanly to prevent ### or clipped labels on any Excel viewer
   worksheet.columns = [
-    { key: 'col1', width: 12 },  // Date
-    { key: 'col2', width: 8 },   // In
-    { key: 'col3', width: 8 },   // Out
-    { key: 'col4', width: 8 },   // Shift
-    { key: 'col5', width: 9 },   // Total
-    { key: 'col6', width: 11 },  // Status (Present / On Duty / On Site / WO / Absent)
-    { key: 'col7', width: 12 },  // Leave / LOP
-    { key: 'col8', width: 12 },  // Late
-    { key: 'col9', width: 10 },  // Late Perm
-    { key: 'col10', width: 12 }, // Early Exit
-    { key: 'col11', width: 10 }, // Early Perm
-    { key: 'col12', width: 11 }, // Fine
-    { key: 'col13', width: 22 }, // Remarks
+    { key: 'col1', width: 13 },  // Date
+    { key: 'col2', width: 10 },  // In
+    { key: 'col3', width: 10 },  // Out
+    { key: 'col4', width: 12 },  // Shift
+    { key: 'col5', width: 10 },  // Total
+    { key: 'col6', width: 13 },  // Status (Present / WFH / On Duty / On Site / WO / Absent)
+    { key: 'col7', width: 13 },  // Leave / LOP
+    { key: 'col8', width: 16 },  // Late
+    { key: 'col9', width: 11 },  // Late Perm
+    { key: 'col10', width: 16 }, // Early Exit
+    { key: 'col11', width: 11 }, // Early Perm
+    { key: 'col12', width: 12 }, // Fine
+    { key: 'col13', width: 34 }, // Remarks
   ];
 
   let currRow = 1;
@@ -1035,240 +1182,7 @@ export const exportETimeTrackLiteOverallReport = async (reportData, fileName = '
     empNameCell.alignment = { horizontal: 'left', vertical: 'middle' };
     currRow++;
 
-    // Table Column Headers (Dark borders around each cell)
-    const headerRow = worksheet.getRow(currRow);
-    headers.forEach((h, idx) => {
-      const cell = headerRow.getCell(idx + 1);
-      cell.value = h;
-      cell.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
-      cell.alignment = {
-        horizontal: idx < 12 ? 'center' : 'left',
-        vertical: 'middle',
-      };
-      cell.border = darkBorder;
-    });
-    currRow++;
-
-    let totalPermMins = 0;
-    let totalEarlyPermMins = 0;
-    let totalEarlyExitMins = 0;
-    let totalLateMins = 0;
-    let totalFineAmt = 0;
-    let finesCount = 0;
-    let lateDaysCount = 0;
-    let earlyExitDaysCount = 0;
-    let permDaysCount = 0;
-    let earlyPermDaysCount = 0;
-    let overLeaveDaysCount = 0;
-    let halfDaysCount = 0;
-    let onDutyDaysCount = 0;
-    let onSiteDaysCount = 0;
-
-    // Day by day rows with separated columns & color highlights
-    (emp.days || []).forEach((day) => {
-      const row = worksheet.getRow(currRow);
-      const dateVal = formatReportDateStr(day.date || day.date_str);
-      const inTime = day.in_time || '';
-      const outTime = day.out_time || '';
-      const shift = day.shift || 'GS';
-      const totalDuration = day.total_duration || day.duration_str || '00:00';
-      const status = day.status || 'Present';
-
-      const parsed = parseDayDetails(day, emp);
-
-      if (parsed.isOnDuty) onDutyDaysCount++;
-      if (parsed.isOnSite) onSiteDaysCount++;
-      if (parsed.permMins > 0) {
-        totalPermMins += parsed.permMins;
-        permDaysCount++;
-      }
-      if (parsed.earlyPermMins > 0) {
-        totalEarlyPermMins += parsed.earlyPermMins;
-        earlyPermDaysCount++;
-      }
-      if (parsed.lateMins > 0) {
-        lateDaysCount++;
-        totalLateMins += parsed.lateMins;
-      }
-      if (parsed.earlyExitMins > 0) {
-        earlyExitDaysCount++;
-        totalEarlyExitMins += parsed.earlyExitMins;
-      }
-      if (parsed.fineAmt > 0 || parsed.isFineConfirmed) {
-        totalFineAmt += parsed.fineAmt;
-        finesCount++;
-      }
-      if (parsed.isOverLeave) {
-        overLeaveDaysCount++;
-      }
-      if (parsed.isHalfDay) {
-        halfDaysCount++;
-      }
-
-      const rowValues = [
-        dateVal,
-        inTime,
-        outTime,
-        shift,
-        totalDuration,
-        parsed.statusDisplay,
-        parsed.leaveDisplay,
-        parsed.lateDisplay,
-        parsed.permDisplay,
-        parsed.earlyExitDisplay,
-        parsed.earlyPermDisplay,
-        parsed.fineDisplay,
-        parsed.cleanedRemarks || '--',
-      ];
-
-      rowValues.forEach((val, idx) => {
-        const cell = row.getCell(idx + 1);
-        cell.value = val;
-        cell.font = { name: 'Arial', size: 9 };
-        cell.alignment = {
-          horizontal: idx < 12 ? 'center' : 'left',
-          vertical: 'middle',
-        };
-        cell.border = darkBorder;
-
-        // 1. Status Column: On Duty (Soft Teal), On Site (Soft Sky Blue), Holiday (Soft Purple), Present (Soft Green), WO (Muted Slate), Absent/LOP (Soft Red)
-        if (idx === 5) {
-          if (parsed.isOnDuty) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCCFBF1' } };
-            cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF0F766E' } };
-          } else if (parsed.isOnSite) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0F2FE' } };
-            cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF0369A1' } };
-          } else if (status === 'Holiday' || parsed.isHoliday) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8FF' } };
-            cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF6B21A8' } };
-          } else if (status === 'Present' || status === 'Present (No OutPunch)') {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
-            cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF166534' } };
-          } else if (status === 'WeeklyOff' || status === 'WO') {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
-            cell.font = { name: 'Arial', size: 9, color: { argb: 'FF64748B' } };
-          } else if (status === 'Absent' || status === 'LOP' || parsed.isAbsent || parsed.isLop) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-            cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF991B1B' } };
-          }
-        }
-
-        // 2. Leave / LOP Column: Highlight Over-Leave in RED, Holiday in Soft Purple!
-        if (idx === 6 && parsed.leaveDisplay !== '--') {
-          if (parsed.isHoliday) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8FF' } };
-            cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF6B21A8' } };
-          } else if (parsed.isOverLeave) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-            cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FFB91C1C' } };
-          } else {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8FF' } };
-            cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF6B21A8' } };
-          }
-        }
-
-        // 3. Late Column
-        if (idx === 7 && parsed.lateMins > 0) {
-          if (parsed.fineAmt > 0 || parsed.isFineConfirmed) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-            cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FFB91C1C' } };
-          } else if (parsed.isWaived) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
-            cell.font = { name: 'Arial', size: 9, color: { argb: 'FF475569' } };
-          } else {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEDD5' } };
-            cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF9A3412' } };
-          }
-        }
-
-        // 4. Late Perm Column
-        if (idx === 8 && parsed.permMins > 0) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF3730A3' } };
-        }
-
-        // 5. Early Exit Column (Bold Red for early exits, slate if waived)
-        if (idx === 9 && parsed.earlyExitMins > 0) {
-          if (parsed.fineAmt > 0 || parsed.isFineConfirmed) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-            cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF991B1B' } };
-          } else if (parsed.isWaived) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
-            cell.font = { name: 'Arial', size: 9, color: { argb: 'FF475569' } };
-          } else {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFE4E6' } };
-            cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF9F1239' } };
-          }
-        }
-
-        // 6. Early Perm Column
-        if (idx === 10 && parsed.earlyPermMins > 0) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8FF' } };
-          cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF6B21A8' } };
-        }
-
-        // 7. Fine Column
-        if (idx === 11) {
-          if (parsed.fineAmt > 0 || parsed.isFineConfirmed) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-            cell.font = { name: 'Arial', size: 9.5, bold: true, color: { argb: 'FFDC2626' } };
-          } else if (parsed.isWaived) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
-            cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF047857' } };
-          }
-        }
-      });
-
-      currRow++;
-    });
-
-    // Summary Row: Total Duration, PresentDays, On Duty, On Site, Leaves, Over-Leave, Holiday, AbsentDays, Weekly Off, Late, Early Exit, Permissions, Fines
-    const totalDur = emp.total_duration_formatted || emp.total_duration_str || '0 Hrs 0 Min';
-    const presentDays = emp.present_days ?? 0;
-    const leaves = emp.leaves ?? emp.leave_days ?? 0;
-    const holiday = emp.holiday ?? emp.holiday_days ?? 0;
-    const absentDays = emp.absent_days ?? 0;
-    const weeklyOff = emp.weekly_off ?? emp.weekly_off_days ?? 0;
-    const totalPermDuration = totalPermMins > 0 ? formatMinutesToHM(totalPermMins) : '0m';
-    const totalEarlyPermDuration = totalEarlyPermMins > 0 ? formatMinutesToHM(totalEarlyPermMins) : '0m';
-
-    const hasAlert = overLeaveDaysCount > 0 || absentDays > 0 || totalFineAmt > 0;
-
-    worksheet.mergeCells(`A${currRow}:M${currRow}`);
-    const summaryCell = worksheet.getCell(`A${currRow}`);
-
-    let summaryText = `Total Duration=${totalDur} , PresentDays=${presentDays}`;
-    if (onDutyDaysCount > 0) summaryText += ` , On Duty=${onDutyDaysCount}`;
-    if (onSiteDaysCount > 0) summaryText += ` , On Site=${onSiteDaysCount}`;
-    summaryText += ` , Leaves=${leaves}`;
-    if (overLeaveDaysCount > 0) summaryText += ` [Over-Leave=${overLeaveDaysCount}]`;
-    summaryText += ` , Holiday=${holiday} , AbsentDays=${absentDays} , Weekly Off=${weeklyOff}`;
-    if (lateDaysCount > 0) summaryText += ` , Late Days=${lateDaysCount} (${formatMinutesToHM(totalLateMins)})`;
-    if (earlyExitDaysCount > 0) summaryText += ` , Early Exit Days=${earlyExitDaysCount} (${formatMinutesToHM(totalEarlyExitMins)})`;
-    if (permDaysCount > 0) summaryText += ` , Late Perms=${permDaysCount} (${totalPermDuration})`;
-    if (earlyPermDaysCount > 0) summaryText += ` , Early Perms=${earlyPermDaysCount} (${totalEarlyPermDuration})`;
-    if (finesCount > 0) summaryText += ` , Confirmed Fines=${finesCount} (₹${totalFineAmt})`;
-
-    summaryCell.value = summaryText;
-    summaryCell.font = {
-      name: 'Arial',
-      size: 9.5,
-      bold: true,
-      color: { argb: hasAlert ? 'FF991B1B' : 'FF0F172A' },
-    };
-    summaryCell.fill = {
-      type: 'pattern',
-      pattern: 'solid',
-      fgColor: { argb: hasAlert ? 'FFFEE2E2' : 'FFF8FAFC' },
-    };
-    summaryCell.alignment = { horizontal: 'left', vertical: 'middle' };
-
-    for (let c = 1; c <= 13; c++) {
-      worksheet.getRow(currRow).getCell(c).border = darkBorder;
-    }
-    currRow++;
+    currRow = renderEmployeeAttendanceBlock(worksheet, emp, currRow, headers);
   });
 
   await saveWorkbook(workbook, fileName);
@@ -1323,9 +1237,9 @@ export const exportDailyAttendanceExcel = async (records = [], targetDate, meta 
   const printedOn = resolvePrintedOn(meta);
   const formattedDate = formatReportDateStr(targetDate);
 
-  const workbook = new ExcelJS.Workbook();
-  const worksheet = workbook.addWorksheet('Daily_Attendance', {
-    pageSetup: { orientation: 'landscape', fitToPage: true },
+  const workbook = createStandardWorkbook();
+  const worksheet = workbook.addWorksheet(sanitizeSheetName('Daily_Attendance'), {
+    pageSetup: STANDARD_PAGE_SETUP,
   });
 
   // Columns specification with prominent Employee Name
@@ -1419,13 +1333,14 @@ export const exportDailyAttendanceExcel = async (records = [], targetDate, meta 
     row.height = 20;
     const isEven = idx % 2 === 0;
 
-    const schedOut = meta.getEmployeeCheckoutTime ? meta.getEmployeeCheckoutTime(rec.employee_code) : '19:30';
-    const firstInStr = rec.first_in ? formatTimeDisplay(rec.first_in) : 'Missing Punch';
-    const lastOutStr = rec.last_out && rec.last_out !== rec.first_in ? formatTimeDisplay(rec.last_out) : 'Not Checked Out';
-    const earlyMins = rec.early_exit_minutes || rec.early_checkout_mins || 0;
+    const isWfh = rec.status === 'WFH' || rec.review_status === 'WFH' || rec.status === 'WORK_FROM_HOME' || rec.review_status === 'WORK_FROM_HOME';
+    const schedOut = rec.scheduled_checkout ? String(rec.scheduled_checkout).slice(0, 5) : (meta.getEmployeeCheckoutTime ? meta.getEmployeeCheckoutTime(rec.employee_code) : '19:30');
+    const firstInStr = isWfh ? 'WFH (Remote)' : (rec.first_in ? formatTimeDisplay(rec.first_in) : 'Missing Punch');
+    const lastOutStr = isWfh ? 'WFH (Remote)' : (rec.last_out && rec.last_out !== rec.first_in ? formatTimeDisplay(rec.last_out) : 'Not Checked Out');
+    const earlyMins = isWfh ? 0 : (rec.early_exit_minutes || rec.early_checkout_mins || 0);
     const fineAmt = rec.fine_amount ? Number(rec.fine_amount) : 0;
     if (fineAmt > 0 && rec.fine_status === 'CONFIRMED') totalFines += fineAmt;
-    if (rec.first_in || rec.is_on_site || rec.is_on_field || rec.status === 'PRESENT_CONFIRMED' || rec.status === 'ON_DUTY' || rec.status === 'WFH' || rec.review_status === 'WFH') totalPresent++;
+    if (rec.first_in || rec.is_on_site || rec.is_on_field || rec.status === 'PRESENT_CONFIRMED' || rec.status === 'ON_DUTY' || isWfh) totalPresent++;
 
     const rowValues = [
       idx + 1,
@@ -1437,12 +1352,12 @@ export const exportDailyAttendanceExcel = async (records = [], targetDate, meta 
       lastOutStr,
       schedOut === '19:30' ? '07:30 PM (Std)' : '06:45 PM (Special)',
       earlyMins > 0 ? formatMinutesToHM(earlyMins) : '0m',
-      rec.late_minutes ? formatMinutesToHM(rec.late_minutes) : '0m',
+      !isWfh && rec.late_minutes ? formatMinutesToHM(rec.late_minutes) : '0m',
       rec.permission_minutes ? formatMinutesToHM(rec.permission_minutes) : '0m',
       rec.fine_status || 'NONE',
       fineAmt,
-      rec.total_minutes ? formatMinutesToHM(rec.total_minutes) : '0m',
-      rec.review_status === 'WFH' ? 'WFH' : rec.status || 'UNPROCESSED',
+      isWfh ? '--' : (rec.total_minutes ? formatMinutesToHM(rec.total_minutes) : '0m'),
+      isWfh ? 'WFH' : rec.status || 'UNPROCESSED',
       rec.review_status || 'UNCONFIRMED',
       rec.review_reason || (earlyMins > 0 ? `Early exit: ${formatMinutesToHM(earlyMins)}` : ''),
     ];
@@ -1519,10 +1434,10 @@ export const exportMonthlyAttendanceExcel = async (monthlyData, month, year, met
   // Determine total days in month
   const numDays = new Date(year, month, 0).getDate();
 
-  const workbook = new ExcelJS.Workbook();
-  const worksheet = workbook.addWorksheet('Monthly_Attendance_Matrix', {
-    pageSetup: { orientation: 'landscape', fitToPage: true },
-    views: [{ state: 'frozen', xSplit: 3, ySplit: 5 }],
+  const workbook = createStandardWorkbook();
+  const worksheet = workbook.addWorksheet(sanitizeSheetName('Monthly_Attendance_Matrix'), {
+    pageSetup: STANDARD_PAGE_SETUP,
+    views: [{ state: 'frozen', xSplit: 3, ySplit: 5, topLeftCell: 'D6', activeCell: 'D6' }],
   });
 
   // Calculate day headers info
@@ -1775,7 +1690,7 @@ export const exportMonthlyAttendanceExcel = async (monthlyData, month, year, met
       const style = getStatusStyle(rawStatus);
 
       // Tally counters
-      if (rawStatus === 'Present' || rawStatus === 'Present (No OutPunch)' || rawStatus === 'On Duty' || rawStatus === 'WFH') {
+      if (rawStatus === 'Present' || rawStatus === 'Present (No OutPunch)' || rawStatus === 'On Duty' || rawStatus === 'WFH' || rawStatus === 'Work From Home' || rawStatus === 'WORK_FROM_HOME') {
         empCounts.present++;
       } else if (rawStatus === 'Onsite' || rawStatus === 'On-Site' || rawStatus === 'ON_SITE' || rawStatus === 'Onfield' || rawStatus === 'On-Field' || rawStatus === 'ON_FIELD') {
         empCounts.onsite++;
@@ -1866,9 +1781,9 @@ export const exportDailyLateFinesExcel = async (records = [], targetDate, meta =
   const printedOn = resolvePrintedOn(meta);
   const formattedDate = formatReportDateStr(targetDate);
 
-  const workbook = new ExcelJS.Workbook();
-  const worksheet = workbook.addWorksheet('Daily_Late_Early_Fines', {
-    pageSetup: { orientation: 'landscape', fitToPage: true },
+  const workbook = createStandardWorkbook();
+  const worksheet = workbook.addWorksheet(sanitizeSheetName('Daily_Late_Early_Fines'), {
+    pageSetup: STANDARD_PAGE_SETUP,
   });
 
   worksheet.columns = [
@@ -1956,8 +1871,9 @@ export const exportDailyLateFinesExcel = async (records = [], targetDate, meta =
     row.height = 20;
     const isEven = idx % 2 === 0;
 
-    const inTimeStr = rec.first_in ? formatTimeDisplay(rec.first_in) : 'Not Punched';
-    const outTimeStr = rec.last_out ? formatTimeDisplay(rec.last_out) : 'Not Punched';
+    const isWfh = rec.status === 'WFH' || rec.review_status === 'WFH' || rec.status === 'WORK_FROM_HOME' || rec.review_status === 'WORK_FROM_HOME';
+    const inTimeStr = isWfh ? 'WFH (Remote)' : (rec.first_in ? formatTimeDisplay(rec.first_in) : 'Not Punched');
+    const outTimeStr = isWfh ? 'WFH (Remote)' : (rec.last_out ? formatTimeDisplay(rec.last_out) : 'Not Punched');
     const shiftStartStr = rec.shift_start_time ? String(rec.shift_start_time).slice(0, 5) : '09:30';
     const shiftEndStr = rec.scheduled_checkout ? String(rec.scheduled_checkout).slice(0, 5) : (meta.getEmployeeCheckoutTime ? meta.getEmployeeCheckoutTime(rec.employee_code) : '19:30');
     const fineAmt = rec.fine_amount ? Number(rec.fine_amount) : 0;
@@ -1970,13 +1886,13 @@ export const exportDailyLateFinesExcel = async (records = [], targetDate, meta =
       formattedDate,
       inTimeStr,
       shiftStartStr,
-      rec.first_in && rec.late_minutes ? formatMinutesToHM(rec.late_minutes) : '0m',
+      !isWfh && rec.first_in && rec.late_minutes ? formatMinutesToHM(rec.late_minutes) : '0m',
       rec.permission_minutes ? formatMinutesToHM(rec.permission_minutes) : '0m',
       outTimeStr,
       shiftEndStr,
-      rec.last_out && rec.early_exit_minutes ? formatMinutesToHM(rec.early_exit_minutes) : '0m',
+      !isWfh && rec.last_out && rec.early_exit_minutes ? formatMinutesToHM(rec.early_exit_minutes) : '0m',
       rec.early_permission_minutes ? formatMinutesToHM(rec.early_permission_minutes) : '0m',
-      rec.fine_status || (!rec.first_in && !rec.last_out ? 'NONE' : (rec.late_minutes > 0 || rec.early_exit_minutes > 0) ? 'PENDING' : 'NONE'),
+      rec.fine_status || (!rec.first_in && !rec.last_out ? 'NONE' : (!isWfh && (rec.late_minutes > 0 || rec.early_exit_minutes > 0)) ? 'PENDING' : 'NONE'),
       fineAmt,
       rec.review_status || '',
       rec.review_reason || rec.fine_reason || '',
@@ -2025,9 +1941,10 @@ export const exportDailyLateFinesExcel = async (records = [], targetDate, meta =
 
       // Fine amount highlight
       if (cIdx === 13) {
+        cell.numFmt = '#,##0';
         if (fineAmt > 0 || rec.fine_status === 'CONFIRMED') {
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-          cell.font = { name: 'Arial', size: 9.5, bold: true, color: { argb: 'FFDC2626' } };
+          cell.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFDC2626' } };
         } else if (isWaived) {
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
           cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF047857' } };
@@ -2120,10 +2037,10 @@ export const exportMonthlyLateFinesExcel = async (records = [], month, year, met
     }
   });
 
-  const workbook = new ExcelJS.Workbook();
-  const worksheet = workbook.addWorksheet('Monthly_Late_Fine_Matrix', {
-    pageSetup: { orientation: 'landscape', fitToPage: true },
-    views: [{ state: 'frozen', xSplit: 3, ySplit: 5 }],
+  const workbook = createStandardWorkbook();
+  const worksheet = workbook.addWorksheet(sanitizeSheetName('Monthly_Late_Fine_Matrix'), {
+    pageSetup: STANDARD_PAGE_SETUP,
+    views: [{ state: 'frozen', xSplit: 3, ySplit: 5, topLeftCell: 'D6', activeCell: 'D6' }],
   });
 
   // Calculate day headers info
@@ -2307,7 +2224,7 @@ export const exportMonthlyLateFinesExcel = async (records = [], month, year, met
       const key = `${emp.employee_code}_${dh.isoDateStr}`;
       const rec = recordsByKey.get(key);
 
-      let cellVal = 0;
+      let cellVal;
       let cellFont = { name: 'Arial', size: 9, color: { argb: 'FF64748B' } };
       let cellFill = null;
 

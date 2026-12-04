@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   Users,
   Calendar,
@@ -54,12 +54,46 @@ import HolidayManagementModal from './HolidayManagementModal';
  * NOTE: Created as an independent pilot page to preserve existing
  * AttendancePage, ManualAttendancePage, and ManualLateFinePage intact.
  */
+const isWfhRecord = (rec) =>
+  Boolean(rec && (rec.status === 'WFH' || rec.review_status === 'WFH' || rec.status === 'WORK_FROM_HOME' || rec.review_status === 'WORK_FROM_HOME'));
+
+const isEarlyExitExempt = (rec) => {
+  if (!rec) return true;
+  return Boolean(
+    isWfhRecord(rec) ||
+    rec.status === 'ON_DUTY' ||
+    rec.review_status === 'ON_DUTY' ||
+    rec.is_on_site ||
+    rec.is_on_field ||
+    rec.status === 'ON_SITE' ||
+    rec.review_status === 'ON_SITE' ||
+    rec.status === 'HALF_DAY' ||
+    rec.review_status === 'HALF_DAY' ||
+    rec.status === 'ON_LEAVE' ||
+    rec.review_status === 'ON_LEAVE' ||
+    rec.status === 'COMP_OFF' ||
+    rec.review_status === 'COMP_OFF' ||
+    rec.status === 'LOP' ||
+    rec.review_status === 'LOP' ||
+    rec.status === 'ABSENT_CONFIRMED' ||
+    rec.review_status === 'ABSENT_CONFIRMED' ||
+    rec.is_holiday ||
+    rec.is_weekly_off
+  );
+};
+
 export const UnifiedDailyAttendancePage = () => {
+  const formatLocalDate = (d) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
   const today = new Date();
-  const todayStr = today.toISOString().split('T')[0];
+  const todayStr = formatLocalDate(today);
   const yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
-  const yesterdayStr = yesterday.toISOString().split('T')[0];
+  const yesterdayStr = formatLocalDate(yesterday);
 
   // Default to yesterday (the completed previous day awaiting daily review)
   const [selectedDate, setSelectedDate] = useState(yesterdayStr);
@@ -93,13 +127,16 @@ export const UnifiedDailyAttendancePage = () => {
     }
   });
 
-  const getEmployeeCheckoutTime = (empCode) => {
-    return shiftSettings[empCode]?.checkoutTime || '19:30';
-  };
+  const getEmployeeCheckoutTime = useCallback((empCode, rec = null) => {
+    const dbSched = rec?.scheduled_checkout ? String(rec.scheduled_checkout).slice(0, 5) : null;
+    return dbSched || shiftSettings[empCode]?.checkoutTime || '19:30';
+  }, [shiftSettings]);
 
-  const toggleEmployeeShift = async (empCode, e) => {
+  const toggleEmployeeShift = async (recOrCode, e) => {
     if (e) e.stopPropagation();
-    const current = getEmployeeCheckoutTime(empCode);
+    const empCode = typeof recOrCode === 'string' ? recOrCode : recOrCode?.employee_code;
+    const rec = typeof recOrCode === 'object' ? recOrCode : null;
+    const current = getEmployeeCheckoutTime(empCode, rec);
     const updated = current === '19:30' ? '18:45' : '19:30';
     const nextSettings = {
       ...shiftSettings,
@@ -251,6 +288,63 @@ export const UnifiedDailyAttendancePage = () => {
     }
   };
 
+  const isBeforeEmployeeShiftEnd = useCallback((rec) => {
+    const recDate = rec?.target_date || selectedDate;
+    if (recDate !== todayStr) return false;
+    const sched = getEmployeeCheckoutTime(rec?.employee_code, rec);
+    const [sh, sm] = String(sched || '19:30').split(':').map(Number);
+    const shiftEndMins = (isNaN(sh) ? 19 : sh) * 60 + (isNaN(sm) ? 30 : sm);
+    const now = new Date();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    return nowMins < shiftEndMins;
+  }, [selectedDate, todayStr, getEmployeeCheckoutTime]);
+
+  const isActionNeededRecord = useCallback((rec) => {
+    if (!rec) return false;
+    const isNotReviewed = !rec.review_status;
+    const isOnSite = Boolean(rec.is_on_site || rec.is_on_field || rec.status === 'ON_SITE');
+    const isExempt = Boolean(
+      rec.status === 'ON_LEAVE' ||
+      rec.status === 'COMP_OFF' ||
+      rec.status === 'LOP' ||
+      rec.status === 'ON_DUTY' ||
+      isWfhRecord(rec) ||
+      rec.is_holiday ||
+      rec.is_weekly_off
+    );
+    if (!isNotReviewed || isExempt) return false;
+
+    const isMissingInPunch = !rec.first_in;
+    const hasNoOutPunch = !rec.last_out || rec.last_out === rec.first_in;
+    // On live Today before employee's scheduled checkout (6:45 PM / 7:30 PM),
+    // do not flag morning-punched employees for missing out-punch yet.
+    const waitOutForToday = Boolean(rec.first_in && hasNoOutPunch && isBeforeEmployeeShiftEnd(rec));
+    const isMissingOutPunch = hasNoOutPunch && !waitOutForToday;
+    const isSinglePunch = (isMissingInPunch && rec.last_out) || (rec.first_in && isMissingOutPunch);
+    const isLateUnexcused = Boolean(
+      rec.first_in &&
+      rec.late_minutes > 0 &&
+      rec.fine_status !== 'WAIVED' &&
+      rec.fine_status !== 'CONFIRMED'
+    );
+
+    const sched = getEmployeeCheckoutTime(rec.employee_code, rec);
+    const earlyInfo = !isEarlyExitExempt(rec) && rec.last_out
+      ? computeEarlyExit(rec.last_out, sched, rec.early_permission_minutes)
+      : { isEarly: false, earlyMinutes: 0 };
+    const isEarlyUnexcused = Boolean(
+      !isEarlyExitExempt(rec) &&
+      rec.last_out &&
+      earlyInfo.isEarly &&
+      rec.fine_status !== 'WAIVED' &&
+      rec.fine_status !== 'CONFIRMED'
+    );
+
+    const isShortHours = rec.status === 'SHORT_HOURS';
+
+    return Boolean(isMissingInPunch || isMissingOutPunch || isLateUnexcused || isEarlyUnexcused || isSinglePunch || isShortHours || isOnSite);
+  }, [getEmployeeCheckoutTime, isBeforeEmployeeShiftEnd]);
+
   // Statistics Summary
   const stats = useMemo(() => {
     const total = attendanceRecords.length;
@@ -263,9 +357,7 @@ export const UnifiedDailyAttendancePage = () => {
         r.status === 'ON_DUTY' ||
         r.status === 'ON_SITE' ||
         r.status === 'ON_FIELD' ||
-        r.status === 'WFH' ||
-        r.review_status === 'WFH' ||
-        r.status === 'WORK_FROM_HOME' ||
+        isWfhRecord(r) ||
         r.is_on_site ||
         r.is_on_field
     ).length;
@@ -274,42 +366,28 @@ export const UnifiedDailyAttendancePage = () => {
       (r) => r.is_on_site || r.is_on_field || r.status === 'ON_SITE' || r.review_status === 'ON_SITE'
     ).length;
 
-    const wfhCount = attendanceRecords.filter(
-      (r) => r.status === 'WFH' || r.review_status === 'WFH' || r.status === 'WORK_FROM_HOME'
-    ).length;
+    const wfhCount = attendanceRecords.filter((r) => isWfhRecord(r)).length;
 
     const onDutyCount = attendanceRecords.filter(
       (r) => r.status === 'ON_DUTY' || r.review_status === 'ON_DUTY'
     ).length;
 
     const earlyExitCount = attendanceRecords.filter((rec) => {
-      if (!rec.last_out || rec.status === 'WFH' || rec.review_status === 'WFH' || rec.status === 'ON_DUTY' || rec.review_status === 'ON_DUTY' || rec.is_on_site || rec.is_on_field || rec.is_holiday || rec.is_weekly_off) {
+      if (!rec.last_out || isEarlyExitExempt(rec)) {
         return false;
       }
-      const sched = getEmployeeCheckoutTime(rec.employee_code);
+      const sched = getEmployeeCheckoutTime(rec.employee_code, rec);
       const earlyInfo = computeEarlyExit(rec.last_out, sched, rec.early_permission_minutes);
-      return rec.early_exit_minutes > 0 || earlyInfo.isEarly;
+      return earlyInfo.isEarly;
     }).length;
 
-    const actionNeeded = attendanceRecords.filter((rec) => {
-      const isMissingInPunch = !rec.first_in;
-      const isMissingOutPunch = !rec.last_out || rec.last_out === rec.first_in;
-      const isSinglePunch = (isMissingInPunch && rec.last_out) || (rec.first_in && isMissingOutPunch);
-      const isLateUnexcused = rec.first_in && rec.late_minutes > 0 && rec.fine_status !== 'WAIVED' && rec.fine_status !== 'CONFIRMED';
-      const isNotReviewed = !rec.review_status;
-      const isOnSite = Boolean(rec.is_on_site || rec.is_on_field || rec.status === 'ON_SITE');
-      const isExempt = rec.status === 'ON_LEAVE' || rec.status === 'COMP_OFF' || rec.status === 'LOP' || rec.status === 'ON_DUTY' || rec.status === 'WFH' || rec.review_status === 'WFH' || rec.status === 'WORK_FROM_HOME' || rec.is_holiday || rec.is_weekly_off;
-      const sched = getEmployeeCheckoutTime(rec.employee_code);
-      const earlyInfo = computeEarlyExit(rec.last_out, sched, rec.early_permission_minutes);
-      const isEarlyUnexcused = rec.last_out && (rec.early_exit_minutes > 0 || earlyInfo.isEarly) && rec.fine_status !== 'WAIVED' && rec.fine_status !== 'CONFIRMED';
-      return (isMissingInPunch || isMissingOutPunch || isLateUnexcused || isEarlyUnexcused || isSinglePunch || isOnSite) && isNotReviewed && !isExempt;
-    }).length;
+    const actionNeeded = attendanceRecords.filter((rec) => isActionNeededRecord(rec)).length;
 
     const leavesAndLop = attendanceRecords.filter(
       (r) => r.status === 'ON_LEAVE' || r.status === 'COMP_OFF' || r.status === 'LOP' || r.status === 'ABSENT_CONFIRMED' || r.review_status === 'ABSENT_CONFIRMED'
     ).length;
 
-    const lateCount = attendanceRecords.filter((r) => r.first_in && r.late_minutes > 0).length;
+    const lateCount = attendanceRecords.filter((r) => !isWfhRecord(r) && r.first_in && r.late_minutes > 0).length;
     const confirmedFines = attendanceRecords.filter((r) => r.fine_status === 'CONFIRMED' || r.fine_amount > 0).length;
     const waivedFines = attendanceRecords.filter((r) => r.fine_status === 'WAIVED').length;
 
@@ -326,7 +404,7 @@ export const UnifiedDailyAttendancePage = () => {
       confirmedFines,
       waivedFines,
     };
-  }, [attendanceRecords, shiftSettings]);
+  }, [attendanceRecords, getEmployeeCheckoutTime, isActionNeededRecord]);
 
   // Filtered Records
   const filteredRecords = useMemo(() => {
@@ -346,7 +424,7 @@ export const UnifiedDailyAttendancePage = () => {
         !statusFilter ||
         rec.status === statusFilter ||
         rec.review_status === statusFilter ||
-        (statusFilter === 'WFH' && (rec.status === 'WORK_FROM_HOME' || rec.review_status === 'WFH')) ||
+        (statusFilter === 'WFH' && isWfhRecord(rec)) ||
         (statusFilter === 'ON_SITE' && (rec.is_on_site || rec.is_on_field || rec.status === 'ON_SITE' || rec.review_status === 'ON_SITE'));
 
       const matchesDevice =
@@ -357,27 +435,21 @@ export const UnifiedDailyAttendancePage = () => {
       // Tab filter
       let matchesTab = true;
       if (activeTab === 'ACTION_NEEDED') {
-        const isMissingInPunch = !rec.first_in;
-        const isMissingOutPunch = !rec.last_out || rec.last_out === rec.first_in;
-        const isSinglePunch = (isMissingInPunch && rec.last_out) || (rec.first_in && isMissingOutPunch);
-        const isLateUnexcused = rec.first_in && rec.late_minutes > 0 && rec.fine_status !== 'WAIVED' && rec.fine_status !== 'CONFIRMED';
-        const isNotReviewed = !rec.review_status;
-        const isOnSite = Boolean(rec.is_on_site || rec.is_on_field || rec.status === 'ON_SITE');
-        const isExempt = rec.status === 'ON_LEAVE' || rec.status === 'COMP_OFF' || rec.status === 'LOP' || rec.status === 'ON_DUTY' || rec.status === 'WFH' || rec.review_status === 'WFH' || rec.status === 'WORK_FROM_HOME' || rec.is_holiday || rec.is_weekly_off;
-        const sched = getEmployeeCheckoutTime(rec.employee_code);
-        const earlyInfo = computeEarlyExit(rec.last_out, sched, rec.early_permission_minutes);
-        const isEarlyUnexcused = rec.last_out && (rec.early_exit_minutes > 0 || earlyInfo.isEarly) && rec.fine_status !== 'WAIVED' && rec.fine_status !== 'CONFIRMED';
-        matchesTab = (isMissingInPunch || isMissingOutPunch || isLateUnexcused || isEarlyUnexcused || isSinglePunch || isOnSite) && isNotReviewed && !isExempt;
+        matchesTab = isActionNeededRecord(rec);
       } else if (activeTab === 'ON_SITE') {
         matchesTab = Boolean(rec.is_on_site || rec.is_on_field || rec.status === 'ON_SITE' || rec.review_status === 'ON_SITE');
       } else if (activeTab === 'WFH') {
-        matchesTab = Boolean(rec.status === 'WFH' || rec.review_status === 'WFH' || rec.status === 'WORK_FROM_HOME');
+        matchesTab = isWfhRecord(rec);
       } else if (activeTab === 'ON_DUTY') {
         matchesTab = Boolean(rec.status === 'ON_DUTY' || rec.review_status === 'ON_DUTY');
       } else if (activeTab === 'EARLY_EXIT') {
-        const sched = getEmployeeCheckoutTime(rec.employee_code);
-        const earlyInfo = computeEarlyExit(rec.last_out, sched, rec.early_permission_minutes);
-        matchesTab = Boolean(rec.last_out && (rec.early_exit_minutes > 0 || earlyInfo.isEarly));
+        if (!rec.last_out || isEarlyExitExempt(rec)) {
+          matchesTab = false;
+        } else {
+          const sched = getEmployeeCheckoutTime(rec.employee_code, rec);
+          const earlyInfo = computeEarlyExit(rec.last_out, sched, rec.early_permission_minutes);
+          matchesTab = earlyInfo.isEarly;
+        }
       } else if (activeTab === 'PRESENT') {
         matchesTab = Boolean(
           rec.first_in ||
@@ -387,9 +459,7 @@ export const UnifiedDailyAttendancePage = () => {
           rec.status === 'ON_DUTY' ||
           rec.status === 'ON_SITE' ||
           rec.status === 'ON_FIELD' ||
-          rec.status === 'WFH' ||
-          rec.review_status === 'WFH' ||
-          rec.status === 'WORK_FROM_HOME' ||
+          isWfhRecord(rec) ||
           rec.is_on_site ||
           rec.is_on_field
         );
@@ -401,12 +471,12 @@ export const UnifiedDailyAttendancePage = () => {
           rec.status === 'ABSENT_CONFIRMED' ||
           rec.review_status === 'ABSENT_CONFIRMED';
       } else if (activeTab === 'LATE_FINES') {
-        matchesTab = Boolean(rec.first_in && (rec.late_minutes > 0 || rec.fine_amount > 0 || rec.fine_status === 'WAIVED'));
+        matchesTab = Boolean(!isWfhRecord(rec) && rec.first_in && (rec.late_minutes > 0 || rec.fine_amount > 0 || rec.fine_status === 'WAIVED'));
       }
 
       return matchesSearch && matchesStatus && matchesDevice && matchesTab;
     });
-  }, [attendanceRecords, searchTerm, statusFilter, deviceFilter, activeTab, shiftSettings]);
+  }, [attendanceRecords, searchTerm, statusFilter, deviceFilter, activeTab, getEmployeeCheckoutTime, isActionNeededRecord]);
 
   // Handle Review Submission (from RegularizeModal)
   const handleReviewSubmit = async (payload) => {
@@ -514,7 +584,7 @@ export const UnifiedDailyAttendancePage = () => {
     const initialEarlyPerm = rec.early_permission_minutes || 0;
     const initialClosing = rec.scheduled_checkout
       ? String(rec.scheduled_checkout).slice(0, 5)
-      : getEmployeeCheckoutTime(rec.employee_code);
+      : getEmployeeCheckoutTime(rec.employee_code, rec);
 
     setPermissionMinutesInput(String(initialLatePerm));
     setEarlyPermissionMinutesInput(String(initialEarlyPerm));
@@ -580,7 +650,7 @@ export const UnifiedDailyAttendancePage = () => {
 
     try {
       // 1. Sync employee individually assigned closing time to state & database if changed
-      const prevClosing = getEmployeeCheckoutTime(selectedFineRecord.employee_code);
+      const prevClosing = getEmployeeCheckoutTime(selectedFineRecord.employee_code, selectedFineRecord);
       if (closingTime !== prevClosing) {
         const nextSettings = {
           ...shiftSettings,
@@ -629,24 +699,28 @@ export const UnifiedDailyAttendancePage = () => {
       return;
     }
     const data = filteredRecords.map((row, idx) => {
-      const mins = row.total_minutes || 0;
-      const workDuration = formatMinutesToHM(mins, '0m');
-      const earlyInfo = computeEarlyExit(row.last_out, getEmployeeCheckoutTime(row.employee_code), row.early_permission_minutes);
-      const earlyMins = row.early_exit_minutes || earlyInfo.earlyMinutes || 0;
+      const isWfh = isWfhRecord(row);
+      const mins = isWfh ? 0 : (row.total_minutes || 0);
+      const workDuration = isWfh ? '--' : formatMinutesToHM(mins, '0m');
+      const sched = getEmployeeCheckoutTime(row.employee_code, row);
+      const earlyInfo = !isEarlyExitExempt(row) && row.last_out
+        ? computeEarlyExit(row.last_out, sched, row.early_permission_minutes)
+        : { earlyMinutes: 0 };
+      const earlyMins = isEarlyExitExempt(row) ? 0 : (earlyInfo.earlyMinutes || 0);
 
       return {
         'S.No': idx + 1,
         'Employee Code': row.employee_code,
         'Employee Name': row.employee_name,
         'Date': row.target_date || selectedDate,
-        'Punch In': row.first_in ? formatTimeOnly(row.first_in) : (row.last_out ? 'Missing IN' : 'Not Punched'),
-        'Punch Out': row.last_out ? formatTimeOnly(row.last_out) : (row.first_in ? 'Missing Out' : '--:--'),
+        'Punch In': isWfh ? 'WFH (Remote)' : (row.first_in ? formatTimeOnly(row.first_in) : (row.last_out ? 'Missing IN' : 'Not Punched')),
+        'Punch Out': isWfh ? 'WFH (Remote)' : (row.last_out ? formatTimeOnly(row.last_out) : (row.first_in ? 'Missing Out' : '--:--')),
         'Duration': workDuration,
-        'Late Duration': row.late_minutes ? formatMinutesToHM(row.late_minutes) : '0m',
+        'Late Duration': isWfh ? '0m' : (row.late_minutes ? formatMinutesToHM(row.late_minutes) : '0m'),
         'Early Exit': earlyMins > 0 ? formatMinutesToHM(earlyMins) : '0m',
         'Late Permission': row.permission_minutes ? formatMinutesToHM(row.permission_minutes) : '0m',
         'Early Permission': row.early_permission_minutes ? formatMinutesToHM(row.early_permission_minutes) : '0m',
-        'Status': row.review_status === 'WFH' ? 'WFH' : row.status,
+        'Status': isWfh ? 'WFH' : row.status,
         'Fine Status': row.fine_status || 'NONE',
         'Fine (INR)': row.fine_amount || 0,
         'Confirmation': row.review_status || 'Automated',
@@ -966,8 +1040,9 @@ export const UnifiedDailyAttendancePage = () => {
                 </tr>
               ) : (
                 filteredRecords.map((rec, idx) => {
-                  const hasDistinctOut = rec.last_out && rec.last_out !== rec.first_in;
-                  const checkoutSched = getEmployeeCheckoutTime(rec.employee_code);
+                  const isWfh = isWfhRecord(rec);
+                  const isExemptExit = isEarlyExitExempt(rec);
+                  const checkoutSched = getEmployeeCheckoutTime(rec.employee_code, rec);
                   const isSpecialShift = checkoutSched === '18:45';
                   const isFined = rec.fine_amount > 0 || rec.fine_status === 'CONFIRMED';
                   const isWaived = rec.fine_status === 'WAIVED';
@@ -989,7 +1064,12 @@ export const UnifiedDailyAttendancePage = () => {
 
                       {/* Punch IN */}
                       <td className="px-3 py-3">
-                        {rec.first_in ? (
+                        {isWfh ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-700 bg-cyan-50 px-2 py-0.5 rounded border border-cyan-200">
+                            <Home className="h-3 w-3 text-cyan-600" />
+                            WFH (Remote)
+                          </span>
+                        ) : rec.first_in ? (
                           <div>
                             <div className="flex items-center gap-1 text-slate-800 font-semibold">
                               <Clock className="h-3 w-3 text-teal-600" />
@@ -1005,11 +1085,6 @@ export const UnifiedDailyAttendancePage = () => {
                         ) : (rec.is_on_site ?? rec.is_on_field) ? (
                           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
                             On-Site Duty
-                          </span>
-                        ) : rec.status === 'WFH' || rec.review_status === 'WFH' ? (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-700 bg-cyan-50 px-2 py-0.5 rounded border border-cyan-200">
-                            <Home className="h-3 w-3 text-cyan-600" />
-                            WFH (Remote)
                           </span>
                         ) : (rec.status === 'ON_DUTY' || rec.review_status === 'ON_DUTY') && !rec.first_in ? (
                           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
@@ -1028,15 +1103,15 @@ export const UnifiedDailyAttendancePage = () => {
 
                       {/* Punch OUT */}
                       <td className="px-3 py-3">
-                        {rec.last_out ? (
+                        {isWfh ? (
+                          <span className="text-[11px] text-cyan-700 font-medium">WFH (Remote)</span>
+                        ) : rec.last_out ? (
                           <div className="flex items-center gap-1 text-slate-800 font-semibold">
                             <Clock className="h-3 w-3 text-slate-500" />
                             <span>{formatTimeOnly(rec.last_out)}</span>
                           </div>
                         ) : (rec.is_on_site ?? rec.is_on_field) ? (
                           <span className="text-[11px] text-emerald-700 font-medium">On-Site</span>
-                        ) : rec.status === 'WFH' || rec.review_status === 'WFH' ? (
-                          <span className="text-[11px] text-cyan-700 font-medium">WFH (Remote)</span>
                         ) : (rec.status === 'ON_DUTY' || rec.review_status === 'ON_DUTY') ? (
                           <span className="text-[11px] text-blue-700 font-medium">On Duty</span>
                         ) : rec.first_in ? (
@@ -1052,7 +1127,7 @@ export const UnifiedDailyAttendancePage = () => {
                       <td className="px-2.5 py-3 text-center">
                         <button
                           type="button"
-                          onClick={(e) => toggleEmployeeShift(rec.employee_code, e)}
+                          onClick={(e) => toggleEmployeeShift(rec, e)}
                           title="Click to toggle between 7:30 PM (Standard) and 6:45 PM (Special Shift)"
                           className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold border cursor-pointer transition-colors ${isSpecialShift
                             ? 'bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100'
@@ -1084,11 +1159,17 @@ export const UnifiedDailyAttendancePage = () => {
                             <ShieldCheck className="h-2.5 w-2.5 text-blue-600" />
                             OD (Excused)
                           </span>
-                        ) : rec.status === 'WFH' || rec.review_status === 'WFH' ? (
+                        ) : isWfh ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-bold text-cyan-700 bg-cyan-50 px-2 py-0.5 rounded border border-cyan-200" title="Work from home (Remote full day)">
                             <Home className="h-2.5 w-2.5 text-cyan-600" />
                             WFH (Excused)
                           </span>
+                        ) : rec.status === 'HALF_DAY' || rec.review_status === 'HALF_DAY' ? (
+                          <span className="text-amber-700 text-[10px] font-bold bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                            Half Day
+                          </span>
+                        ) : isExemptExit ? (
+                          <span className="text-slate-400 text-[11px]">--</span>
                         ) : !rec.last_out ? (
                           /* Out punch not inserted -> DO NOT calculate early exit! */
                           <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200" title="Out punch was not inserted">
@@ -1127,7 +1208,7 @@ export const UnifiedDailyAttendancePage = () => {
 
                       {/* Work Duration */}
                       <td className="px-2.5 py-3 text-center font-semibold text-slate-800 whitespace-nowrap">
-                        {rec.total_minutes ? formatMinutesToHM(rec.total_minutes) : '--'}
+                        {isWfh ? '--' : (rec.total_minutes ? formatMinutesToHM(rec.total_minutes) : '--')}
                       </td>
 
                       {/* Status */}
@@ -1157,7 +1238,9 @@ export const UnifiedDailyAttendancePage = () => {
 
                       {/* Late & Penalty */}
                       <td className="px-3 py-3 font-sans">
-                        {isFined ? (
+                        {isWfh ? (
+                          <span className="text-cyan-700 text-[11px] font-semibold">WFH (Exempt)</span>
+                        ) : isFined ? (
                           <span className="inline-flex items-center gap-1 rounded bg-rose-100 px-2 py-0.5 text-[11px] font-extrabold text-rose-800 border border-rose-300 shadow-2xs">
                             <AlertTriangle className="h-3 w-3 text-rose-600" />
                             ₹{rec.fine_amount || 100} (Fine)
@@ -1172,9 +1255,11 @@ export const UnifiedDailyAttendancePage = () => {
                             Late: {formatMinutesToHM(rec.late_minutes)}
                           </span>
                         ) : (() => {
-                          const earlyInfo = computeEarlyExit(rec.last_out, checkoutSched, rec.early_permission_minutes);
-                          const earlyMins = rec.early_exit_minutes || earlyInfo.earlyMinutes;
-                          if (earlyMins > 0 && rec.status !== 'WFH' && rec.review_status !== 'WFH' && rec.status !== 'ON_DUTY' && rec.review_status !== 'ON_DUTY') {
+                          const earlyInfo = !isExemptExit && rec.last_out
+                            ? computeEarlyExit(rec.last_out, checkoutSched, rec.early_permission_minutes)
+                            : { earlyMinutes: 0 };
+                          const earlyMins = earlyInfo.earlyMinutes;
+                          if (earlyMins > 0) {
                             return (
                               <span className="inline-flex items-center gap-1 rounded bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-800 border border-rose-300">
                                 <AlertTriangle className="h-3 w-3 text-rose-600" />
@@ -1326,7 +1411,7 @@ export const UnifiedDailyAttendancePage = () => {
           isOpen={Boolean(selectedForReview)}
           onClose={() => setSelectedForReview(null)}
           timesheet={selectedForReview}
-          defaultCheckoutTime={getEmployeeCheckoutTime(selectedForReview.employee_code)}
+          defaultCheckoutTime={getEmployeeCheckoutTime(selectedForReview.employee_code, selectedForReview)}
           onRegularize={handleReviewSubmit}
           isLoading={saveDailyReviewMutation.isPending}
         />

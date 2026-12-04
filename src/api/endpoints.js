@@ -5,10 +5,10 @@
  */
 
 export const API_BASE_URL =
-  import.meta.env.VITE_API_URL || 'http://192.168.1.2:2015/api/v1';
+  import.meta.env.VITE_API_URL || 'http://192.168.0.9:2015/api/v1';
 
 export const BASE_IP_URL =
-  import.meta.env.BASE_IP_URL || 'http://192.168.1.2:2015';
+  import.meta.env.BASE_IP_URL || 'http://192.168.0.9:2015';
 
 export const API_ENDPOINTS = {
   HEALTH: '/health',
