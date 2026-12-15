@@ -616,26 +616,7 @@ export const ProformaInvoicePage = () => {
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-semibold text-slate-700">Customer / Party Name <span className="text-rose-500">*</span></label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextMode = !isInterState;
-                      setIsInterState(nextMode);
-                      setGridItems((prev) => prev.map((item) => calculateRowTax(item, nextMode)));
-                      setCurrentRow((prev) => calculateRowTax(prev, nextMode));
-                    }}
-                    className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
-                      isInterState
-                        ? 'bg-purple-100 text-purple-800 border-purple-300'
-                        : 'bg-indigo-100 text-indigo-800 border-indigo-300'
-                    }`}
-                    title="Click to manually toggle between Intra-State (CGST+SGST) and Inter-State (IGST)"
-                  >
-                    {isInterState ? '🌐 Inter-State (IGST)' : '📍 Intra-State (CGST+SGST)'}
-                  </button>
-                </div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Customer / Party Name <span className="text-rose-500">*</span></label>
                 <input
                   type="text"
                   list="pi-ledgers"
@@ -685,8 +666,8 @@ export const ProformaInvoicePage = () => {
             </h2>
 
             {/* Quick Add Form */}
-            <div className="grid grid-cols-2 md:grid-cols-6 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200 mb-4">
-              <div className="md:col-span-2">
+            <div className="grid grid-cols-2 md:grid-cols-12 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200 mb-4">
+              <div className="col-span-2 md:col-span-4">
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Product Type</label>
                 <input
                   type="text"
@@ -711,7 +692,7 @@ export const ProformaInvoicePage = () => {
                   ))}
                 </datalist>
               </div>
-              <div>
+              <div className="md:col-span-2">
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Rate (₹)</label>
                 <input
                   type="number"
@@ -720,7 +701,7 @@ export const ProformaInvoicePage = () => {
                   className="w-full px-2 py-1.5 text-xs rounded bg-white border border-slate-300 font-mono text-right"
                 />
               </div>
-              <div>
+              <div className="md:col-span-1">
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Qty</label>
                 <input
                   type="number"
@@ -729,7 +710,24 @@ export const ProformaInvoicePage = () => {
                   className="w-full px-2 py-1.5 text-xs rounded bg-white border border-slate-300 font-mono text-center"
                 />
               </div>
-              <div>
+              <div className="col-span-2 md:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">GST Type</label>
+                <select
+                  value={isInterState ? 'inter' : 'intra'}
+                  onChange={(e) => {
+                    const nextMode = e.target.value === 'inter';
+                    setIsInterState(nextMode);
+                    setGridItems((prev) => prev.map((item) => calculateRowTax(item, nextMode)));
+                    setCurrentRow((prev) => calculateRowTax(prev, nextMode));
+                  }}
+                  className="w-full px-2 py-1.5 text-xs rounded bg-white border border-slate-300 font-medium"
+                  title="Select GST Type: Intra-State (CGST+SGST) or Inter-State (IGST)"
+                >
+                  <option value="intra">CGST + SGST (Intra)</option>
+                  <option value="inter">IGST (Inter)</option>
+                </select>
+              </div>
+              <div className="md:col-span-1">
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">GST %</label>
                 <select
                   value={currentRow.GST}
@@ -743,7 +741,7 @@ export const ProformaInvoicePage = () => {
                   <option value={28}>28%</option>
                 </select>
               </div>
-              <div className="flex items-end gap-1.5">
+              <div className="col-span-2 md:col-span-2 flex items-end gap-1.5">
                 {editingItemIndex !== null ? (
                   <>
                     <button

@@ -364,8 +364,11 @@ export default function OfficeExpenseManagement() {
         settledAmt,
         unsettledQty,
         unsettledAmt,
-        hasSettled: settledQty > 0,
-        hasUnsettled: unsettledQty > 0,
+        entryCount: itemEntries.length,
+        hasEntries: itemEntries.length > 0,
+        isZeroLogged: itemEntries.length > 0 && settledQty + unsettledQty === 0,
+        hasSettled: settled.length > 0,
+        hasUnsettled: unsettled.length > 0,
         entries: itemEntries,
       };
     });
@@ -391,14 +394,14 @@ export default function OfficeExpenseManagement() {
     return { totalAmt, settledAmt, unsettledAmt, totalQty, count: selectedDateEntries.length };
   }, [serverUsageResponse, selectedDateEntries]);
 
-  // Pending items currently typed in input boxes
+  // Pending items currently typed in input boxes (includes explicit 0 for no-service log)
   const pendingSummary = useMemo(() => {
     let sum = 0;
     let count = 0;
     items.forEach((it) => {
-      const q = Number(pendingQuantities[it.id] || 0);
-      if (q > 0) {
-        sum += q * Number(it.rate || 0);
+      const raw = pendingQuantities[it.id];
+      if (raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0) {
+        sum += Number(raw) * Number(it.rate || 0);
         count += 1;
       }
     });
@@ -498,29 +501,52 @@ export default function OfficeExpenseManagement() {
     setPendingQuantities({});
   };
 
-  // 1. Log a single item directly to API
-  const handleLogSingleItem = async (item) => {
-    const qtyNum = Number(pendingQuantities[item.id] || 0);
-    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
-      showNotification(`Please enter a quantity greater than 0 for "${item.name}".`, 'error');
-      return;
-    }
-
-    // Build map of current unsettled items for selectedDate
-    const unsettledMap = new Map();
+  const buildUnsettledPayloadMap = () => {
+    const map = new Map();
     selectedDateEntries
       .filter((e) => e.status === 'UNSETTLED')
       .forEach((e) => {
-        unsettledMap.set(e.itemId, Number(e.qty || 0));
+        map.set(e.itemId, {
+          quantity: Number(e.qty || 0),
+          remarks: e.remarks || undefined,
+        });
       });
+    return map;
+  };
 
-    // Add new quantity
-    const prevQty = unsettledMap.get(item.id) || 0;
-    unsettledMap.set(item.id, prevQty + qtyNum);
+  // 1. Log a single item directly to API (supports 0 for no-service day)
+  const handleLogSingleItem = async (item, overrideQty = null) => {
+    const rawVal = overrideQty !== null ? overrideQty : pendingQuantities[item.id];
+    const hasValue = rawVal !== undefined && rawVal !== '' && rawVal !== null;
+    const qtyNum = Number(rawVal);
 
-    const payloadItems = Array.from(unsettledMap.entries()).map(([item_id, quantity]) => ({
+    if (!hasValue || !Number.isFinite(qtyNum) || qtyNum < 0) {
+      showNotification(`Please enter a valid quantity (0 or more) for "${item.name}".`, 'error');
+      return;
+    }
+
+    const unsettledMap = buildUnsettledPayloadMap();
+    const existing = unsettledMap.get(item.id);
+    const prevQty = existing ? existing.quantity : 0;
+
+    if (qtyNum === 0 && prevQty > 0) {
+      showNotification(
+        `"${item.name}" already has ${prevQty} ${item.unit || 'units'} logged on ${selectedDate}. Delete that entry first to log 0.`,
+        'error'
+      );
+      return;
+    }
+
+    const nextQty = prevQty + qtyNum;
+    unsettledMap.set(item.id, {
+      quantity: nextQty,
+      remarks: nextQty === 0 ? 'No service / Zero log' : (existing?.remarks && prevQty > 0 ? existing.remarks : undefined),
+    });
+
+    const payloadItems = Array.from(unsettledMap.entries()).map(([item_id, val]) => ({
       item_id,
-      quantity,
+      quantity: val.quantity,
+      ...(val.remarks ? { remarks: val.remarks } : {}),
     }));
 
     try {
@@ -529,19 +555,19 @@ export default function OfficeExpenseManagement() {
         items: payloadItems,
       });
 
-      // Clear input on this card
       setPendingQuantities((prev) => ({ ...prev, [item.id]: '' }));
 
-      // Flash success check on this item card
       setJustLoggedItem((prev) => ({ ...prev, [item.id]: true }));
       setTimeout(() => {
         setJustLoggedItem((prev) => ({ ...prev, [item.id]: false }));
       }, 1500);
 
       showNotification(
-        `Logged ${qtyNum} ${item.unit || 'units'} of "${item.name}" for ${selectedDate}! (${money(
-          qtyNum * Number(item.rate)
-        )})`,
+        qtyNum === 0
+          ? `Logged 0 (No Service) for "${item.name}" on ${selectedDate}.`
+          : `Logged ${qtyNum} ${item.unit || 'units'} of "${item.name}" for ${selectedDate}! (${money(
+              qtyNum * Number(item.rate)
+            )})`,
         'success'
       );
     } catch (err) {
@@ -549,33 +575,35 @@ export default function OfficeExpenseManagement() {
     }
   };
 
-  // 2. Save all pending quantities entered across cards via API
+  // 2. Save all pending quantities entered across cards via API (including 0 logs)
   const handleSaveAllPending = async () => {
-    const itemsToSave = items.filter((it) => Number(pendingQuantities[it.id] || 0) > 0);
+    const itemsToSave = items.filter((it) => {
+      const raw = pendingQuantities[it.id];
+      return raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0;
+    });
 
     if (itemsToSave.length === 0) {
       showNotification('No pending quantities entered to save.', 'info');
       return;
     }
 
-    // Build map of current unsettled items for selectedDate
-    const unsettledMap = new Map();
-    selectedDateEntries
-      .filter((e) => e.status === 'UNSETTLED')
-      .forEach((e) => {
-        unsettledMap.set(e.itemId, Number(e.qty || 0));
-      });
+    const unsettledMap = buildUnsettledPayloadMap();
 
-    // Add each pending quantity
     itemsToSave.forEach((it) => {
       const q = Number(pendingQuantities[it.id]);
-      const prev = unsettledMap.get(it.id) || 0;
-      unsettledMap.set(it.id, prev + q);
+      const existing = unsettledMap.get(it.id);
+      const prev = existing ? existing.quantity : 0;
+      const nextQty = prev + q;
+      unsettledMap.set(it.id, {
+        quantity: nextQty,
+        remarks: nextQty === 0 ? 'No service / Zero log' : (existing?.remarks && prev > 0 ? existing.remarks : undefined),
+      });
     });
 
-    const payloadItems = Array.from(unsettledMap.entries()).map(([item_id, quantity]) => ({
+    const payloadItems = Array.from(unsettledMap.entries()).map(([item_id, val]) => ({
       item_id,
-      quantity,
+      quantity: val.quantity,
+      ...(val.remarks ? { remarks: val.remarks } : {}),
     }));
 
     try {
@@ -616,6 +644,7 @@ export default function OfficeExpenseManagement() {
       .map((e) => ({
         item_id: e.itemId,
         quantity: Number(e.qty),
+        ...(e.remarks ? { remarks: e.remarks } : {}),
       }));
 
     try {
@@ -766,7 +795,11 @@ export default function OfficeExpenseManagement() {
       const dayEntries = Array.isArray(usage?.entries) ? usage.entries : [];
       const remainingItems = dayEntries
         .filter((e) => e.status === 'UNSETTLED' && e.item_id !== entry.itemId)
-        .map((e) => ({ item_id: e.item_id, quantity: Number(e.quantity) }));
+        .map((e) => ({
+          item_id: e.item_id,
+          quantity: Number(e.quantity),
+          ...(e.remarks ? { remarks: e.remarks } : {}),
+        }));
 
       await saveUsageMutation.mutateAsync({
         expense_date: entry.date,
@@ -1268,11 +1301,19 @@ export default function OfficeExpenseManagement() {
                   settledAmt: 0,
                   unsettledQty: 0,
                   unsettledAmt: 0,
+                  entryCount: 0,
+                  hasEntries: false,
+                  isZeroLogged: false,
+                  hasSettled: false,
+                  hasUnsettled: false,
                 };
                 const pendingQtyVal = pendingQuantities[it.id] ?? '';
-                const numPendingQty = Number(pendingQtyVal || 0);
+                const hasPending =
+                  pendingQtyVal !== '' &&
+                  Number.isFinite(Number(pendingQtyVal)) &&
+                  Number(pendingQtyVal) >= 0;
+                const numPendingQty = hasPending ? Number(pendingQtyVal) : 0;
                 const pendingCost = numPendingQty * Number(it.rate || 0);
-                const hasPending = numPendingQty > 0;
                 const isJustLogged = Boolean(justLoggedItem[it.id]);
 
                 return (
@@ -1280,7 +1321,7 @@ export default function OfficeExpenseManagement() {
                     key={it.id}
                     className={`relative flex flex-col justify-between rounded-2xl border p-4.5 transition-all ${hasPending
                       ? 'border-indigo-400 bg-white ring-2 ring-indigo-100 shadow-sm'
-                      : stats.totalQty > 0
+                      : stats.hasEntries
                         ? 'border-slate-300 bg-white shadow-xs'
                         : 'border-slate-200 bg-white hover:border-slate-300'
                       }`}
@@ -1340,8 +1381,16 @@ export default function OfficeExpenseManagement() {
                             {stats.totalQty} {it.unit || 'units'} ({money(stats.totalAmt)})
                           </span>
                         </div>
-                        {stats.totalQty > 0 && (
+                        {stats.hasEntries && (
                           <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                            {stats.isZeroLogged && (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-200/80 text-slate-700 border border-slate-300"
+                                title="Recorded 0 quantity (no service provided on this day)"
+                              >
+                                <CheckCircle2 className="h-3 w-3 text-slate-600" /> 0 Logged (No Service)
+                              </span>
+                            )}
                             {stats.settledQty > 0 && (
                               <span
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200"
@@ -1425,6 +1474,18 @@ export default function OfficeExpenseManagement() {
                           )}
                         </button>
                       </div>
+
+                      {!stats.hasEntries && !stats.hasSettled && (
+                        <button
+                          type="button"
+                          onClick={() => handleLogSingleItem(it, 0)}
+                          disabled={saveUsageMutation.isPending}
+                          className="w-full py-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-600 hover:text-slate-900 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                          title="Mark 0 quantity when this vendor did not provide service today"
+                        >
+                          Log 0 (No Service Today)
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -1561,7 +1622,16 @@ export default function OfficeExpenseManagement() {
                     {sortedDayEntries.map((entry, idx) => (
                       <tr key={entry.id || idx} className="hover:bg-slate-50/60 transition-colors">
                         <td className="py-2.5 px-3 font-mono text-slate-400">{idx + 1}</td>
-                        <td className="py-2.5 px-3 font-bold text-slate-900">{entry.itemName}</td>
+                        <td className="py-2.5 px-3 font-bold text-slate-900">
+                          <div className="flex items-center gap-2">
+                            <span>{entry.itemName}</span>
+                            {Number(entry.qty) === 0 && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                                No Service (0 Log)
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-2.5 px-3 text-slate-600">{entry.vendor || '-'}</td>
                         <td className="py-2.5 px-3 text-right font-mono text-slate-700">
                           ₹{entry.rate}
@@ -1781,7 +1851,16 @@ export default function OfficeExpenseManagement() {
                         <td className="px-4 py-2.5 font-mono text-slate-700 whitespace-nowrap">
                           {row.date}
                         </td>
-                        <td className="px-4 py-2.5 font-semibold text-slate-900">{row.itemName}</td>
+                        <td className="px-4 py-2.5 font-semibold text-slate-900">
+                          <div className="flex items-center gap-2">
+                            <span>{row.itemName}</span>
+                            {Number(row.qty) === 0 && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                                No Service (0 Log)
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="px-4 py-2.5 text-slate-500 text-[11px]">
                           {row.category || 'Other'}
                         </td>
@@ -1893,6 +1972,7 @@ export default function OfficeExpenseManagement() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredVendorSummaries.map((v) => {
+              const isZeroOnly = v.totalAmount === 0 && v.unsettledAmount <= 0;
               const isSettled = v.unsettledAmount <= 0;
               return (
                 <div
@@ -1906,12 +1986,14 @@ export default function OfficeExpenseManagement() {
                         <p className="text-xs text-slate-500 mt-0.5">{v.itemSummary}</p>
                       </div>
                       <span
-                        className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${isSettled
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : 'bg-amber-50 text-amber-700 border-amber-200'
+                        className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${isZeroOnly
+                          ? 'bg-slate-100 text-slate-600 border-slate-200'
+                          : isSettled
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-amber-50 text-amber-700 border-amber-200'
                           }`}
                       >
-                        {isSettled ? 'All Settled' : 'Payment Pending'}
+                        {isZeroOnly ? 'Zero Log (₹0)' : isSettled ? 'All Settled' : 'Payment Pending'}
                       </span>
                     </div>
 
@@ -1954,6 +2036,10 @@ export default function OfficeExpenseManagement() {
                         <CreditCard className="h-4 w-4" />
                         <span>Settle Bill ({money(v.unsettledAmount)})</span>
                       </button>
+                    ) : isZeroOnly ? (
+                      <div className="w-full py-2 text-center text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl">
+                        No payable dues (₹0 logged)
+                      </div>
                     ) : (
                       <div className="w-full py-2 text-center text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl">
                         ✓ Settled for this date range

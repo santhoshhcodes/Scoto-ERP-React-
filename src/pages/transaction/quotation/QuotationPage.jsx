@@ -683,28 +683,9 @@ export const QuotationPage = () => {
 
               {/* Customer Name & Tax Mode */}
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Customer Name <span className="text-rose-500">*</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextMode = !isInterState;
-                      setIsInterState(nextMode);
-                      setGridItems((prev) => prev.map((item) => calculateRowTax(item, nextMode)));
-                      setCurrentRow((prev) => calculateRowTax(prev, nextMode));
-                    }}
-                    className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
-                      isInterState
-                        ? 'bg-purple-100 text-purple-800 border-purple-300'
-                        : 'bg-indigo-100 text-indigo-800 border-indigo-300'
-                    }`}
-                    title="Click to manually toggle between Intra-State (CGST+SGST) and Inter-State (IGST)"
-                  >
-                    {isInterState ? '🌐 Inter-State (IGST)' : '📍 Intra-State (CGST+SGST)'}
-                  </button>
-                </div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Customer Name <span className="text-rose-500">*</span>
+                </label>
                 <input
                   type="text"
                   list="quo-ledgers"
@@ -793,7 +774,7 @@ export const QuotationPage = () => {
               </div>
 
               {/* Product Type / Description */}
-              <div className="lg:col-span-3">
+              <div className="lg:col-span-2">
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                   Product Type <span className="text-rose-500">*</span>
                 </label>
@@ -874,6 +855,25 @@ export const QuotationPage = () => {
                   onChange={(e) => handleRowChange('Qty', e.target.value)}
                   className="w-full px-2 py-1.5 text-xs rounded bg-white border border-slate-300 font-mono text-center font-semibold"
                 />
+              </div>
+
+              {/* GST Type */}
+              <div className="lg:col-span-1">
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">GST Type</label>
+                <select
+                  value={isInterState ? 'inter' : 'intra'}
+                  onChange={(e) => {
+                    const nextMode = e.target.value === 'inter';
+                    setIsInterState(nextMode);
+                    setGridItems((prev) => prev.map((item) => calculateRowTax(item, nextMode)));
+                    setCurrentRow((prev) => calculateRowTax(prev, nextMode));
+                  }}
+                  className="w-full px-1 py-1.5 text-xs rounded bg-white border border-slate-300 font-medium"
+                  title="Select GST Type: Intra-State (CGST+SGST) or Inter-State (IGST)"
+                >
+                  <option value="intra">CGST+SGST</option>
+                  <option value="inter">IGST</option>
+                </select>
               </div>
 
               {/* GST % */}

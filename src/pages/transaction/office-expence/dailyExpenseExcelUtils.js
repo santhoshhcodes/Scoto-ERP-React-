@@ -5,23 +5,29 @@ import ExcelJS from 'exceljs';
  */
 const saveWorkbook = async (workbook, fileName) => {
   const buffer = await workbook.xlsx.writeBuffer();
-  const blob = new Blob([buffer], {
+  const safeName = `${String(fileName || 'export').replace(/[<>:"/\\|?*]/g, '_')}.xlsx`;
+  const blob = new Blob([new Uint8Array(buffer)], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
+  if (typeof window !== 'undefined' && window.navigator && typeof window.navigator.msSaveOrOpenBlob === 'function') {
+    window.navigator.msSaveOrOpenBlob(blob, safeName);
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
+  anchor.style.display = 'none';
   anchor.href = url;
-  anchor.download = `${fileName}.xlsx`;
+  anchor.download = safeName;
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
 };
 
 // =============================================================================
 // THEME & COLOR PALETTE (Strictly Matched to SCOTO ERP Web UI)
 // =============================================================================
-const FONT = 'Aptos';
+const FONT = 'Arial';
 
 // Corporate Slate & Blue — designed for clear, professional finance reports.
 // ExcelJS colors use ARGB format (FF + RGB).
@@ -186,6 +192,9 @@ const statusStyle = (cell, status) => {
   if (s === 'SETTLED' || s === 'PAID') {
     cell.font = font({ bold: true, color: { argb: C.greenText } });
     cell.fill = solid(C.greenBg);
+  } else if (s === 'ZERO LOG' || s === 'NO SERVICE') {
+    cell.font = font({ bold: true, color: { argb: C.muted } });
+    cell.fill = solid(C.slateLight);
   } else if (s === 'REJECTED' || s === 'CANCELLED') {
     cell.font = font({ bold: true, color: { argb: C.roseText } });
     cell.fill = solid(C.roseBg);
@@ -373,19 +382,20 @@ export const exportDailyOfficeExpenseExcel = async ({
         ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]
         : '-';
 
+      const isZeroEntry = Number(e.qty || 0) === 0;
       const dataRow = sheet1.getRow(currentRowIdx);
       dataRow.values = [
         rIdx + 1,
         e.date,
         dayName,
-        e.itemName,
+        isZeroEntry ? `${e.itemName} (No Service / 0 Log)` : e.itemName,
         e.category || 'Other',
         e.vendor || group.vendor,
         Number(e.qty || 0),
         e.unit || group.unit || 'units',
         Number(e.rate || 0),
         Number(e.amount || 0),
-        e.status,
+        isZeroEntry ? 'ZERO LOG' : e.status,
       ];
       dataRow.height = 22;
 
@@ -574,7 +584,7 @@ export const exportDailyOfficeExpenseExcel = async ({
     const billed = Number(v.totalAmount || 0);
     const settled = Number(v.settledAmount || 0);
     const due = Number(v.unsettledAmount || 0);
-    const qty = Number(v.totalItems || 0);
+    const qty = Number(v.totalQty ?? v.totalItems ?? 0);
 
     vSumQty += qty;
     vSumBilled += billed;

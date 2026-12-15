@@ -767,30 +767,11 @@ export const SalesInvoicePage = () => {
                 />
               </div>
 
-              {/* Customer Name & Tax Mode */}
+              {/* Customer Name */}
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Customer <span className="text-rose-500">*</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextMode = !isInterState;
-                      setIsInterState(nextMode);
-                      setGridItems((prev) => prev.map((item) => calculateRowTax(item, nextMode)));
-                      setCurrentRow((prev) => calculateRowTax(prev, nextMode));
-                    }}
-                    className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
-                      isInterState
-                        ? 'bg-purple-100 text-purple-800 border-purple-300'
-                        : 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                    }`}
-                    title="Click to manually toggle between Intra-State (CGST+SGST) and Inter-State (IGST)"
-                  >
-                    {isInterState ? '🌐 Inter-State (IGST)' : '📍 Intra-State (CGST+SGST)'}
-                  </button>
-                </div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Customer <span className="text-rose-500">*</span>
+                </label>
                 <input
                   type="text"
                   list="sinv-ledgers"
@@ -845,7 +826,7 @@ export const SalesInvoicePage = () => {
 
             {/* Item Entry Row */}
             <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 lg:grid-cols-12 gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 mb-4">
-              <div className="lg:col-span-4">
+              <div className="lg:col-span-3">
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Product Type</label>
                 <input
                   type="text"
@@ -864,7 +845,7 @@ export const SalesInvoicePage = () => {
                 </datalist>
               </div>
 
-              <div className="lg:col-span-2">
+              <div className="lg:col-span-1">
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">HSN Code</label>
                 <input
                   type="text"
@@ -894,6 +875,24 @@ export const SalesInvoicePage = () => {
                   onChange={(e) => handleRowChange('Rate', e.target.value)}
                   className="w-full px-2 py-1.5 text-xs rounded bg-white border border-slate-300 font-mono text-right font-semibold"
                 />
+              </div>
+
+              <div className="lg:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">GST Type</label>
+                <select
+                  value={isInterState ? 'inter' : 'intra'}
+                  onChange={(e) => {
+                    const nextMode = e.target.value === 'inter';
+                    setIsInterState(nextMode);
+                    setGridItems((prev) => prev.map((item) => calculateRowTax(item, nextMode)));
+                    setCurrentRow((prev) => calculateRowTax(prev, nextMode));
+                  }}
+                  className="w-full px-1.5 py-1.5 text-xs rounded bg-white border border-slate-300 font-medium"
+                  title="Select GST Type: Intra-State (CGST+SGST) or Inter-State (IGST)"
+                >
+                  <option value="intra">CGST + SGST (Intra)</option>
+                  <option value="inter">IGST (Inter)</option>
+                </select>
               </div>
 
               <div className="lg:col-span-1">
