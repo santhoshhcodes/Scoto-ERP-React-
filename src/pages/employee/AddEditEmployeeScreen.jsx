@@ -230,7 +230,9 @@ export const AddEditEmployeeScreen = ({
   const toInputDate = (val) => {
     if (!val) return '';
     try {
-      return String(val).split('T')[0];
+      const d = String(val).split('T')[0].trim();
+      if (!d || d.startsWith('1900-01-01')) return '';
+      return d;
     } catch {
       return '';
     }
@@ -287,7 +289,7 @@ export const AddEditEmployeeScreen = ({
         DateOfLeaving: toInputDate(employeeToEdit.DateOfLeaving),
         EmploymentType: employeeToEdit.EmploymentType || 'FULL_TIME',
         CompanyCode: employeeToEdit.CompanyCode || '',
-        CompanyName: employeeToEdit.CompanyName || 'Scoto Dyeing',
+        CompanyName: employeeToEdit.CompanyName || 'Scoto Systec Pvt Ltd',
         LocationCode: employeeToEdit.LocationCode || '',
         LocationName: employeeToEdit.LocationName || 'Main Plant',
         DepartmentId: employeeToEdit.DepartmentId || '',
@@ -525,7 +527,7 @@ export const AddEditEmployeeScreen = ({
     // Prepare payload
     const payload = {};
 
-    // Only include EmployeeCode for new employee creation
+    // Only include EmployeeCode / source fields for new employee creation (immutable on edit)
     if (!isEdit) {
       payload.EmployeeCode = formData.EmployeeCode.trim();
       payload.EmployeeSource = formData.EmployeeSource || 'MANUAL';
@@ -536,9 +538,6 @@ export const AddEditEmployeeScreen = ({
       } else {
         payload.ESSLEmployeeCode = formData.ESSLEmployeeCode ? formData.ESSLEmployeeCode.trim() : null;
       }
-    } else {
-      payload.EmployeeSource = formData.EmployeeSource || 'MANUAL';
-      payload.ESSLEmployeeCode = formData.ESSLEmployeeCode ? formData.ESSLEmployeeCode.trim() : null;
     }
 
     // Personal details
@@ -610,7 +609,7 @@ export const AddEditEmployeeScreen = ({
       payload.AccountType = formData.AccountType || null;
 
       // Statutory details
-      payload.AadhaarNumber = formData.AadhaarNumber.trim() || null;
+      payload.AadhaarNumber = formData.AadhaarNumber.replace(/[\s-]+/g, '').trim() || null;
       payload.PANNumber = formData.PANNumber.trim().toUpperCase() || null;
       payload.PFApplicable = Boolean(formData.PFApplicable);
       payload.PFUAN = formData.PFUAN.trim() || null;
@@ -1082,6 +1081,9 @@ export const AddEditEmployeeScreen = ({
                 <option value="MALE">Male</option>
                 <option value="FEMALE">Female</option>
                 <option value="OTHER">Other</option>
+                {formData.Gender && !['MALE', 'FEMALE', 'OTHER'].includes(formData.Gender) && (
+                  <option value={formData.Gender}>{formData.Gender}</option>
+                )}
               </select>
             </div>
 
@@ -1098,6 +1100,9 @@ export const AddEditEmployeeScreen = ({
                     {bg}
                   </option>
                 ))}
+                {formData.BloodGroup && !BLOOD_GROUPS.includes(formData.BloodGroup) && (
+                  <option value={formData.BloodGroup}>{formData.BloodGroup}</option>
+                )}
               </select>
             </div>
 
@@ -1114,6 +1119,9 @@ export const AddEditEmployeeScreen = ({
                     {ms}
                   </option>
                 ))}
+                {formData.MaritalStatus && !MARITAL_STATUSES.includes(formData.MaritalStatus) && (
+                  <option value={formData.MaritalStatus}>{formData.MaritalStatus}</option>
+                )}
               </select>
             </div>
           </div>
@@ -1570,6 +1578,9 @@ export const AddEditEmployeeScreen = ({
                     {role.label}
                   </option>
                 ))}
+                {formData.AppRole && !APP_ROLES.some((r) => r.id === formData.AppRole) && (
+                  <option value={formData.AppRole}>{formData.AppRole}</option>
+                )}
               </select>
             </div>
 

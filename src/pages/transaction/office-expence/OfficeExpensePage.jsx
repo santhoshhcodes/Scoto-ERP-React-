@@ -261,6 +261,7 @@ export const OfficeExpensePage = () => {
   const [editForm, setEditForm] = useState({
     transaction_date: todayStr,
     category: 'Tea & Snacks',
+    description: '',
     amount: '',
     party: '',
     quantity: '',
@@ -588,6 +589,7 @@ export const OfficeExpensePage = () => {
     setEditForm({
       transaction_date: tx.TransactionDate || todayStr,
       category: tx.Category || 'Other',
+      description: tx.Description || tx.ProductName || '',
       amount: String(tx.Amount || ''),
       party: isCredit ? (tx.ReceivedFrom || '') : (tx.ReceiverName || ''),
       quantity: tx.Quantity ? String(tx.Quantity) : '',
@@ -608,6 +610,7 @@ export const OfficeExpensePage = () => {
     const txId = editingTx.TransactionId || editingTx.ExpenseId;
     const isCredit = editingTx.isCredit;
 
+    const cleanDesc = (editForm.description || '').trim();
     try {
       await updateTransactionMutation.mutateAsync({
         transactionId: txId,
@@ -615,10 +618,12 @@ export const OfficeExpensePage = () => {
           transaction_date: editForm.transaction_date,
           amount: amt,
           category: !isCredit ? editForm.category : 'Money Received',
-          product_name: !isCredit ? editForm.category : 'Money Received',
-          description: !isCredit ? editForm.category : 'Money received from management',
-          received_from: isCredit ? editForm.party.trim() || 'Owner / Management' : null,
-          receiver_name: !isCredit ? editForm.party.trim() || null : null,
+          product_name: !isCredit ? (cleanDesc || editForm.category) : 'Money Received',
+          description: !isCredit
+            ? (cleanDesc || editForm.category)
+            : (cleanDesc || 'Money received from management'),
+          received_from: isCredit ? (editForm.party.trim() || 'Owner / Management') : null,
+          receiver_name: !isCredit ? (editForm.party.trim() || null) : null,
           quantity: !isCredit && editForm.quantity ? Number(editForm.quantity) : null,
           remarks: editForm.remarks.trim() || null,
         },
@@ -2136,19 +2141,10 @@ export const OfficeExpensePage = () => {
                     }
                     className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:outline-hidden cursor-pointer"
                   >
-                    {[
-                      'Tea & Snacks',
-                      'Office Stationery',
-                      'Courier / Speed Post',
-                      'Office Maintenance',
-                      'Food / Refreshments',
-                      'Water / Utilities',
-                      'Hardware / Cleaning',
-                      'Printing / Xerox',
-                      'Travel Reimbursement',
-                      'Miscellaneous',
-                      'Other',
-                    ].map((cat) => (
+                    {(editForm.category && !EXPENSE_CATEGORIES.includes(editForm.category)
+                      ? [editForm.category, ...EXPENSE_CATEGORIES]
+                      : EXPENSE_CATEGORIES
+                    ).map((cat) => (
                       <option key={cat} value={cat}>
                         {cat}
                       </option>
@@ -2156,6 +2152,22 @@ export const OfficeExpensePage = () => {
                   </select>
                 </div>
               )}
+
+              {/* Description / Item */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Description / Item Details
+                </label>
+                <input
+                  type="text"
+                  value={editForm.description}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({ ...prev, description: e.target.value }))
+                  }
+                  placeholder={editingTx.isCredit ? 'e.g. Monthly advance' : 'e.g. Drinking water cans, Stationery'}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-800 focus:border-indigo-500 focus:outline-hidden"
+                />
+              </div>
 
               {/* Amount */}
               <div>
@@ -2207,7 +2219,8 @@ export const OfficeExpensePage = () => {
                   </label>
                   <input
                     type="number"
-                    min="1"
+                    step="0.1"
+                    min="0.1"
                     value={editForm.quantity}
                     onChange={(e) =>
                       setEditForm((prev) => ({ ...prev, quantity: e.target.value }))

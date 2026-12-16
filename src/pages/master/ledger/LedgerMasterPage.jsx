@@ -28,6 +28,7 @@ import {
 import StatCard from '../../../components/common/StatCard';
 import { PaginationBar } from '../../../components/common/PaginationBar';
 import {
+  masterApi,
   useMasterLedgers,
   useCreateMasterLedger,
   useUpdateMasterLedger,
@@ -200,6 +201,20 @@ export const LedgerMasterPage = () => {
     return `${prefix}/${String(nextSeq).padStart(5, '0')}`;
   };
 
+  const fetchSequentialCodeFromServer = (type) => {
+    masterApi
+      .getNextLedgerCode(type)
+      .then((res) => {
+        const serverCode = res?.next_code || res?.data?.next_code || res?.code || res;
+        if (typeof serverCode === 'string' && serverCode.trim()) {
+          setFormData((prev) =>
+            prev.LedgerType === type ? { ...prev, LedgerCode: serverCode.trim() } : prev
+          );
+        }
+      })
+      .catch(() => {});
+  };
+
   const handleOpenAdd = (defaultType = null) => {
     setEditingLedgerCode(null);
     setErrorMessage(null);
@@ -220,17 +235,66 @@ export const LedgerMasterPage = () => {
       BalanceType: balType,
     });
     setViewMode('form');
+    fetchSequentialCodeFromServer(type);
   };
 
   const handleOpenEdit = (ledger) => {
     setEditingLedgerCode(ledger.LedgerCode || ledger.id);
     setErrorMessage(null);
     setSuccessMessage(null);
+    const normalizedStatus =
+      String(ledger.Status || '').trim().toUpperCase() === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE';
     setFormData({
       ...INITIAL_FORM_STATE,
       ...ledger,
+      ChequePrintName: ledger.ChequePrintName || '',
       CustomerUnit: ledger.CustomerUnit || '',
       ParentLedgerCode: ledger.ParentLedgerCode || '',
+      Ledger_Class: ledger.Ledger_Class || 'Pvt Company',
+      Region: ledger.Region || 'Domestic',
+      AccLedgerHeaderName: ledger.AccLedgerHeaderName || INITIAL_FORM_STATE.AccLedgerHeaderName,
+      AccGroupName: ledger.AccGroupName || INITIAL_FORM_STATE.AccGroupName,
+      AccSubGroupName: ledger.AccSubGroupName || '',
+      CostCenter: ledger.CostCenter || 'Cost Centre',
+      HouseNo: ledger.HouseNo || '',
+      Add1: ledger.Add1 || '',
+      Add2: ledger.Add2 || '',
+      Area: ledger.Area || '',
+      City: ledger.City || '',
+      PinCode: ledger.PinCode || '',
+      State: ledger.State || '',
+      Country: ledger.Country || 'India',
+      MobileNo: ledger.MobileNo || '',
+      TelNo: ledger.TelNo || '',
+      ContectName: ledger.ContectName || '',
+      ContectNo: ledger.ContectNo || '',
+      MailID: ledger.MailID || '',
+      WebSite: ledger.WebSite || '',
+      BankName: ledger.BankName || 'None',
+      AccountNo: ledger.AccountNo || '',
+      BranchName: ledger.BranchName || '',
+      Branch_Addr: ledger.Branch_Addr || '',
+      IFSCCode: ledger.IFSCCode || '',
+      SWIFTCode: ledger.SWIFTCode || '',
+      IBANCode: ledger.IBANCode || '',
+      GSTNo: ledger.GSTNo || '',
+      PanNo: ledger.PanNo || '',
+      TanNo: ledger.TanNo || '',
+      CINNo: ledger.CINNo || '',
+      IECode: ledger.IECode || '',
+      LEICode: ledger.LEICode || '',
+      MSME_Status: ledger.MSME_Status || '2',
+      MSME_No: ledger.MSME_No || '',
+      PaymentDays:
+        ledger.PaymentDays !== null && ledger.PaymentDays !== undefined && ledger.PaymentDays !== ''
+          ? String(ledger.PaymentDays)
+          : '30',
+      OpeningBalance:
+        ledger.OpeningBalance !== null && ledger.OpeningBalance !== undefined
+          ? String(ledger.OpeningBalance)
+          : '0.00',
+      BalanceType: ledger.BalanceType || 'Cr',
+      Status: normalizedStatus,
     });
     setViewMode('form');
   };
@@ -273,6 +337,9 @@ export const LedgerMasterPage = () => {
       }
       return updated;
     });
+    if (field === 'LedgerType' && !editingLedgerCode) {
+      fetchSequentialCodeFromServer(value);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -350,6 +417,33 @@ export const LedgerMasterPage = () => {
   // ==============================================================
   if (viewMode === 'form') {
     const isGeneralLedger = formData.LedgerType === 'General Ledger';
+    const paymentDayPresets = ['0', '15', '30', '45', '60', '90'];
+    const costCenterPresets = ['Cost Centre', 'Profit Centre', 'Not Applicable'];
+    const countryPresets = ['India', 'United States', 'Singapore', 'United Arab Emirates', 'United Kingdom', 'Germany'];
+    const accountHeaderOptions =
+      formData.AccLedgerHeaderName && !ACCOUNT_HEADERS.includes(formData.AccLedgerHeaderName)
+        ? [formData.AccLedgerHeaderName, ...ACCOUNT_HEADERS]
+        : ACCOUNT_HEADERS;
+    const accountGroupOptions =
+      formData.AccGroupName && !ACCOUNT_GROUPS.includes(formData.AccGroupName)
+        ? [formData.AccGroupName, ...ACCOUNT_GROUPS]
+        : ACCOUNT_GROUPS;
+    const costCenterOptions =
+      formData.CostCenter && !costCenterPresets.includes(formData.CostCenter)
+        ? [formData.CostCenter, ...costCenterPresets]
+        : costCenterPresets;
+    const countryOptions =
+      formData.Country && !countryPresets.includes(formData.Country)
+        ? [formData.Country, ...countryPresets]
+        : countryPresets;
+    const bankNameOptions =
+      formData.BankName && formData.BankName !== 'None' && !BANK_NAMES.includes(formData.BankName)
+        ? [formData.BankName, ...BANK_NAMES]
+        : BANK_NAMES;
+    const classOptions =
+      formData.Ledger_Class && !SUPPLIER_CLASSIFICATIONS.includes(formData.Ledger_Class)
+        ? [formData.Ledger_Class, ...SUPPLIER_CLASSIFICATIONS]
+        : SUPPLIER_CLASSIFICATIONS;
 
     return (
       <div className="space-y-6">
@@ -415,7 +509,12 @@ export const LedgerMasterPage = () => {
                 <select
                   value={formData.LedgerType}
                   onChange={(e) => handleChange('LedgerType', e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  disabled={Boolean(editingLedgerCode)}
+                  className={`w-full px-3 py-2 text-sm rounded-lg border focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 ${
+                    editingLedgerCode
+                      ? 'bg-slate-100 text-slate-500 border-slate-200 cursor-not-allowed'
+                      : 'bg-slate-50 border-slate-200 text-slate-900 focus:bg-white'
+                  }`}
                   required
                 >
                   <option value="Supplier">Supplier (Vendor)</option>
@@ -521,7 +620,7 @@ export const LedgerMasterPage = () => {
                     onChange={(e) => handleChange('Ledger_Class', e.target.value)}
                     className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                   >
-                    {SUPPLIER_CLASSIFICATIONS.map((c) => (
+                    {classOptions.map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>
@@ -545,6 +644,9 @@ export const LedgerMasterPage = () => {
                     <option value="45">45 Days</option>
                     <option value="60">60 Days</option>
                     <option value="90">90 Days</option>
+                    {formData.PaymentDays && !paymentDayPresets.includes(String(formData.PaymentDays)) && (
+                      <option value={String(formData.PaymentDays)}>{formData.PaymentDays} Days</option>
+                    )}
                   </select>
                 </div>
               </div>
@@ -562,7 +664,7 @@ export const LedgerMasterPage = () => {
                   onChange={(e) => handleChange('AccLedgerHeaderName', e.target.value)}
                   className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                 >
-                  {ACCOUNT_HEADERS.map((hdr) => (
+                  {accountHeaderOptions.map((hdr) => (
                     <option key={hdr} value={hdr}>
                       {hdr}
                     </option>
@@ -580,7 +682,7 @@ export const LedgerMasterPage = () => {
                   onChange={(e) => handleChange('AccGroupName', e.target.value)}
                   className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                 >
-                  {ACCOUNT_GROUPS.map((grp) => (
+                  {accountGroupOptions.map((grp) => (
                     <option key={grp} value={grp}>
                       {grp}
                     </option>
@@ -616,9 +718,11 @@ export const LedgerMasterPage = () => {
                   onChange={(e) => handleChange('CostCenter', e.target.value)}
                   className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                 >
-                  <option value="Cost Centre">Cost Centre</option>
-                  <option value="Profit Centre">Profit Centre</option>
-                  <option value="Not Applicable">Not Applicable</option>
+                  {costCenterOptions.map((cc) => (
+                    <option key={cc} value={cc}>
+                      {cc}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -768,12 +872,11 @@ export const LedgerMasterPage = () => {
                   onChange={(e) => handleChange('Country', e.target.value)}
                   className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                 >
-                  <option value="India">India</option>
-                  <option value="United States">United States</option>
-                  <option value="Singapore">Singapore</option>
-                  <option value="United Arab Emirates">United Arab Emirates</option>
-                  <option value="United Kingdom">United Kingdom</option>
-                  <option value="Germany">Germany</option>
+                  {countryOptions.map((cty) => (
+                    <option key={cty} value={cty}>
+                      {cty}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -870,7 +973,7 @@ export const LedgerMasterPage = () => {
                   className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
                 >
                   <option value="None">None / Not Applicable</option>
-                  {BANK_NAMES.map((bnk) => (
+                  {bankNameOptions.map((bnk) => (
                     <option key={bnk} value={bnk}>
                       {bnk}
                     </option>

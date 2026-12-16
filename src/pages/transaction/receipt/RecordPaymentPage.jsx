@@ -54,7 +54,6 @@ export const RecordPaymentPage = () => {
   const [depositGLCode, setDepositGLCode] = useState('');
   const [payMode, setPayMode] = useState('NEFT/RTGS');
   const [refNo, setRefNo] = useState('');
-  const [refDate, setRefDate] = useState(() => new Date().toISOString().slice(0, 10));
 
   // Financials
   const [grossAmount, setGrossAmount] = useState('');
@@ -399,7 +398,7 @@ export const RecordPaymentPage = () => {
       AccountNo: selectedAcc ? selectedAcc.account_no : '',
       PayMode: payMode,
       RefNo: refNo.trim(),
-      RefDate: refDate,
+      RefDate: receiptDate,
       GrossAmount: gross,
       TDSAmount: tds,
       TDSPercentage: hasTDS ? tdsPercentage : 0,

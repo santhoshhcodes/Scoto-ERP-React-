@@ -51,18 +51,16 @@ export const QuotationRevisionModal = ({
   onPrintVersion,
   onRevisionSuccess,
 }) => {
-  if (!isOpen || !quotation) return null;
-
-  const baseTransNo = quotation.BaseTransNo || quotation.TransNo;
-  const currentRevNo = Number(quotation.RevNo || 0);
+  const baseTransNo = quotation ? (quotation.BaseTransNo || quotation.TransNo) : '';
+  const currentRevNo = Number(quotation?.RevNo || 0);
   const nextRevNo = currentRevNo + 1;
   const nextRevLabel = `${nextRevNo}R`;
-  const isHardLocked = currentRevNo >= 3 || Boolean(quotation.IsLocked);
+  const isHardLocked = currentRevNo >= 3 || Boolean(quotation?.IsLocked);
 
   // Fetch full revision history from backend
   const { data: historyRes, isLoading: isHistoryLoading, refetch: refetchHistory } = useQuotationHistory(
     baseTransNo,
-    { enabled: Boolean(baseTransNo) }
+    { enabled: Boolean(isOpen && baseTransNo) }
   );
 
   const historyData = historyRes?.data?.history || [];
@@ -78,21 +76,29 @@ export const QuotationRevisionModal = ({
 
   const reviseMutation = useReviseQuotation();
 
+  const isInterState = Boolean(
+    Number(quotation?.TotalIGSTAmount || 0) > 0 ||
+    (quotation?.Items || []).some((it) => Number(it.IGST || 0) > 0)
+  );
+
   // Initialize draft items from source quotation
   useEffect(() => {
     if (quotation) {
-      const cloned = (quotation.Items || []).map((it, idx) => ({
-        ...it,
-        order_id: String(idx + 1),
-        Rate: Number(it.Rate || 0),
-        Qty: Number(it.Qty || 1),
-        GST: Number(it.GST || 18),
-        ItemValue: Number(it.ItemValue || 0),
-        CGST: Number(it.CGST || 0),
-        SGST: Number(it.SGST || 0),
-        IGST: Number(it.IGST || 0),
-        NetAmount: Number(it.NetAmount || 0),
-      }));
+      const cloned = (quotation.Items || []).map((it, idx) => {
+        const parsedGst = parseFloat(String(it.GST ?? '').replace('%', '').trim());
+        return {
+          ...it,
+          order_id: String(idx + 1),
+          Rate: Number(it.Rate || 0),
+          Qty: Number(it.Qty || 1),
+          GST: !isNaN(parsedGst) ? parsedGst : 18,
+          ItemValue: Number(it.ItemValue || 0),
+          CGST: Number(it.CGST || 0),
+          SGST: Number(it.SGST || 0),
+          IGST: Number(it.IGST || 0),
+          NetAmount: Number(it.NetAmount || 0),
+        };
+      });
       setItems(cloned);
       setCurrentRow({ ...INITIAL_ITEM, order_id: String(cloned.length + 1) });
       setRevisionReason('');
@@ -107,17 +113,25 @@ export const QuotationRevisionModal = ({
       const updated = { ...prev, [field]: value };
       const rate = Number(field === 'Rate' ? value : updated.Rate) || 0;
       const qty = Number(field === 'Qty' ? value : updated.Qty) || 0;
-      const gst = Number(field === 'GST' ? value : updated.GST) || 0;
+      const parsedGst = parseFloat(String(field === 'GST' ? value : updated.GST).replace('%', '').trim());
+      const gst = !isNaN(parsedGst) ? parsedGst : 0;
 
       const itemVal = rate * qty;
-      const halfGst = (itemVal * (gst / 2)) / 100;
-      const net = itemVal + halfGst * 2;
-
-      updated.ItemValue = itemVal;
-      updated.CGST = halfGst;
-      updated.SGST = halfGst;
-      updated.IGST = 0;
-      updated.NetAmount = net;
+      if (isInterState) {
+        const igst = (itemVal * gst) / 100;
+        updated.ItemValue = itemVal;
+        updated.CGST = 0;
+        updated.SGST = 0;
+        updated.IGST = igst;
+        updated.NetAmount = itemVal + igst;
+      } else {
+        const halfGst = (itemVal * (gst / 2)) / 100;
+        updated.ItemValue = itemVal;
+        updated.CGST = halfGst;
+        updated.SGST = halfGst;
+        updated.IGST = 0;
+        updated.NetAmount = itemVal + halfGst * 2;
+      }
       return updated;
     });
   };
@@ -170,11 +184,11 @@ export const QuotationRevisionModal = ({
   const draftTotalAmt = draftItemAmt + draftCGST + draftSGST + draftIGST;
 
   let draftNet = draftTotalAmt;
-  const roundOffVal = Number(quotation.RoundOff || 0);
-  if (quotation.RoundType === 'Add') draftNet += roundOffVal;
-  else if (quotation.RoundType === 'Less') draftNet -= roundOffVal;
+  const roundOffVal = Number(quotation?.RoundOff || 0);
+  if (quotation?.RoundType === 'Add') draftNet += roundOffVal;
+  else if (quotation?.RoundType === 'Less') draftNet -= roundOffVal;
 
-  const prevNet = Number(quotation.FinalNetAmount || quotation.NetAmount || 0);
+  const prevNet = Number(quotation?.FinalNetAmount || quotation?.NetAmount || 0);
   const netDelta = draftNet - prevNet;
   const netDeltaPercent = prevNet > 0 ? (netDelta / prevNet) * 100 : 0;
 
@@ -261,6 +275,8 @@ export const QuotationRevisionModal = ({
 
     return { versions, products };
   }, [historyData, quotation]);
+
+  if (!isOpen || !quotation) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto animate-in fade-in duration-150">
@@ -686,8 +702,10 @@ export const QuotationRevisionModal = ({
                       <span className="font-mono font-semibold">₹{draftItemAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
                     </div>
                     <div className="flex justify-between text-slate-500">
-                      <span>Total Tax (CGST + SGST):</span>
-                      <span className="font-mono font-semibold">₹{(draftCGST + draftSGST).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                      <span>{isInterState || draftIGST > 0 ? 'Total Tax (IGST):' : 'Total Tax (CGST + SGST):'}</span>
+                      <span className="font-mono font-semibold">
+                        ₹{(isInterState || draftIGST > 0 ? draftIGST : draftCGST + draftSGST).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                      </span>
                     </div>
                     <div className="flex justify-between pt-1 border-t border-slate-200 text-sm font-bold text-slate-900">
                       <span>Revised Net Amount:</span>
@@ -775,7 +793,7 @@ export const QuotationRevisionModal = ({
                         </div>
                         <div className="flex justify-between text-slate-500">
                           <span>Total Qty:</span>
-                          <span className="font-mono font-semibold text-slate-800">{ver.TotQty || 0}</span>
+                          <span className="font-mono font-semibold text-slate-800">{ver.TotalQty ?? ver.TotQty ?? 0}</span>
                         </div>
                         <div className="flex justify-between text-slate-500">
                           <span>Net Amount:</span>

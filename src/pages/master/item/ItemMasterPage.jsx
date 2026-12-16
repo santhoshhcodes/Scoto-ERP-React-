@@ -94,11 +94,13 @@ export const ItemMasterPage = () => {
   const totalRecords = itemsResponse?.pagination?.total_records ?? itemsResponse?.total ?? items.length;
   const totalPages = itemsResponse?.pagination?.total_pages ?? Math.max(1, Math.ceil(totalRecords / pageSize));
 
+  const isRecordActive = (status) => ['active', 'add'].includes(String(status || '').trim().toLowerCase());
+
   // Metrics
   const totalItems = totalRecords;
   const esslCount = items.filter((i) => i.ProductType === 'ESSL').length;
   const serialTracked = items.filter((i) => i.SerialNo === 'YES').length;
-  const activeItems = items.filter((i) => i.Status === 'ACTIVE').length;
+  const activeItems = items.filter((i) => isRecordActive(i.Status)).length;
 
   const handleRequestSort = (key) => {
     if (sortKey === key) {
@@ -131,7 +133,18 @@ export const ItemMasterPage = () => {
   const handleOpenEdit = (item) => {
     setEditingItemCode(item.ItemCode);
     setNotification(null);
-    setFormData({ ...item });
+    const normalizedStatus =
+      String(item.Status || '').trim().toUpperCase() === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE';
+    setFormData({
+      ProductType: item.ProductType || 'ESSL',
+      ItemCode: item.ItemCode || '',
+      ItemDescription: item.ItemDescription || '',
+      ItemType: item.ItemType || 'Face Recognition Terminal',
+      HSNCode: item.HSNCode || '',
+      UOM: item.UOM || 'Pcs',
+      SerialNo: item.SerialNo ?? '',
+      Status: normalizedStatus,
+    });
     setViewMode('form');
   };
 
@@ -146,7 +159,7 @@ export const ItemMasterPage = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!formData.ItemDescription.trim()) return;
+    if (!(formData.ItemDescription || '').trim()) return;
 
     try {
       if (editingItemCode) {
@@ -191,8 +204,45 @@ export const ItemMasterPage = () => {
   // VIEW: FULL SCREEN FORM (ADD / EDIT ITEM)
   // ==========================================
   if (viewMode === 'form') {
+    const productTypeOptions =
+      formData.ProductType && !PRODUCT_TYPES.includes(formData.ProductType)
+        ? [formData.ProductType, ...PRODUCT_TYPES]
+        : PRODUCT_TYPES;
+    const itemTypeOptions =
+      formData.ItemType && !ITEM_TYPES.includes(formData.ItemType)
+        ? [formData.ItemType, ...ITEM_TYPES]
+        : ITEM_TYPES;
+    const uomOptions =
+      formData.UOM && !UOM_OPTIONS.includes(formData.UOM)
+        ? [formData.UOM, ...UOM_OPTIONS]
+        : UOM_OPTIONS;
+
     return (
       <div className="space-y-6">
+        {notification && (
+          <div
+            className={`flex items-center justify-between p-4 rounded-xl border text-xs font-medium ${notification.type === 'success'
+              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              : 'bg-rose-50 text-rose-800 border-rose-200'
+              }`}
+          >
+            <div className="flex items-center gap-2">
+              {notification.type === 'success' ? (
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+              ) : (
+                <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+              )}
+              <span>{notification.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNotification(null)}
+              className="text-slate-400 hover:text-slate-700 font-bold ml-4 cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        )}
         {/* Top Navigation & Breadcrumbs */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 pb-4">
           <div className="flex items-center gap-3">
@@ -240,7 +290,7 @@ export const ItemMasterPage = () => {
                   className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all"
                   required
                 >
-                  {PRODUCT_TYPES.map((type) => (
+                  {productTypeOptions.map((type) => (
                     <option key={type} value={type}>
                       {type}
                     </option>
@@ -259,8 +309,12 @@ export const ItemMasterPage = () => {
                     type="text"
                     value={formData.ItemCode}
                     onChange={(e) => handleChange('ItemCode', e.target.value)}
+                    disabled={Boolean(editingItemCode)}
                     placeholder="e.g. ITM-8001"
-                    className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 font-mono font-medium"
+                    className={`w-full pl-9 pr-3 py-2 text-sm rounded-lg border text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 font-mono font-medium ${editingItemCode
+                      ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
+                      : 'bg-slate-50 border-slate-200 focus:bg-white'
+                      }`}
                     required
                   />
                 </div>
@@ -279,7 +333,7 @@ export const ItemMasterPage = () => {
                     className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                     required
                   >
-                    {ITEM_TYPES.map((type) => (
+                    {itemTypeOptions.map((type) => (
                       <option key={type} value={type}>
                         {type}
                       </option>
@@ -336,7 +390,7 @@ export const ItemMasterPage = () => {
                     className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                     required
                   >
-                    {UOM_OPTIONS.map((uom) => (
+                    {uomOptions.map((uom) => (
                       <option key={uom} value={uom}>
                         {uom}
                       </option>
@@ -728,12 +782,12 @@ export const ItemMasterPage = () => {
                     </td>
                     <td className="py-3.5 px-4 text-center">
                       <span
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold ${item.Status === 'ACTIVE'
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold ${isRecordActive(item.Status)
                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                           : 'bg-rose-50 text-rose-700 border border-rose-200'
                           }`}
                       >
-                        {item.Status === 'ACTIVE' ? (
+                        {isRecordActive(item.Status) ? (
                           <CheckCircle2 className="h-3 w-3 text-emerald-600" />
                         ) : (
                           <XCircle className="h-3 w-3 text-rose-600" />

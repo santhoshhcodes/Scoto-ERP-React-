@@ -67,7 +67,7 @@ export const EmployeeListPage = () => {
     refetch,
   } = useEmployees({
     search: searchTerm,
-    limit: 100,
+    all: true,
   });
 
   const employees = Array.isArray(employeesRaw) ? employeesRaw : employeesRaw?.data || employeesRaw?.items || [];

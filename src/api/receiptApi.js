@@ -37,8 +37,15 @@ export const receiptApi = {
    * List customer receipts
    * GET /api/v1/transaction/receipts
    */
-  getReceipts: async ({ search = '', customerCode = '', finYear = 'ALL', limit = 50, offset = 0 } = {}) => {
-    const params = { limit, offset };
+  getReceipts: async ({ search = '', customerCode = '', finYear = 'ALL', page, pageSize, sortBy, sortOrder, all, limit = 50, offset = 0 } = {}) => {
+    const resolvedLimit = pageSize !== undefined ? pageSize : limit;
+    const resolvedOffset = page !== undefined ? (Math.max(1, page) - 1) * resolvedLimit : offset;
+    const params = { limit: resolvedLimit, offset: resolvedOffset };
+    if (page !== undefined) params.page = page;
+    if (pageSize !== undefined) params.page_size = pageSize;
+    if (sortBy) params.sort_by = sortBy;
+    if (sortOrder) params.sort_order = sortOrder;
+    if (all) params.all = true;
     if (search) params.search = search;
     if (customerCode) params.customer_code = customerCode;
     if (finYear && finYear !== 'ALL') params.fin_year = finYear;

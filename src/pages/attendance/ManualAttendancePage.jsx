@@ -31,6 +31,7 @@ import {
   useCreatePermission,
   useToggleOnSite,
   useToggleOnField,
+  useUpdateEmployeeShiftTiming,
 } from '../../api/attendanceApi';
 import RegularizeModal from './RegularizeModal';
 
@@ -61,13 +62,16 @@ export const ManualAttendancePage = () => {
     }
   });
 
-  const getEmployeeCheckoutTime = (empCode) => {
-    return shiftSettings[empCode]?.checkoutTime || '19:30';
+  const getEmployeeCheckoutTime = (empCode, rec = null) => {
+    const dbSched = rec?.scheduled_checkout ? String(rec.scheduled_checkout).slice(0, 5) : null;
+    return dbSched || shiftSettings[empCode]?.checkoutTime || '19:30';
   };
 
-  const toggleEmployeeShift = (empCode, e) => {
+  const toggleEmployeeShift = async (recOrCode, e) => {
     if (e) e.stopPropagation();
-    const current = getEmployeeCheckoutTime(empCode);
+    const empCode = typeof recOrCode === 'string' ? recOrCode : recOrCode?.employee_code;
+    const rec = typeof recOrCode === 'object' ? recOrCode : null;
+    const current = getEmployeeCheckoutTime(empCode, rec);
     const updated = current === '19:30' ? '18:45' : '19:30';
     const nextSettings = {
       ...shiftSettings,
@@ -76,6 +80,14 @@ export const ManualAttendancePage = () => {
     setShiftSettings(nextSettings);
     localStorage.setItem('scoto_employee_shift_settings', JSON.stringify(nextSettings));
     showToast(`Scheduled checkout for ${empCode} set to ${updated === '19:30' ? '07:30 PM (Standard)' : '06:45 PM (Special Shift)'}.`);
+    try {
+      await updateEmployeeShiftTimingMutation.mutateAsync({
+        employee_code: empCode,
+        shift_end_time: updated,
+      });
+    } catch (err) {
+      console.error('Failed to update employee shift timing on server:', err);
+    }
   };
 
   const showToast = (msg, type = 'success') => {
@@ -103,6 +115,7 @@ export const ManualAttendancePage = () => {
   const createPermissionMutation = useCreatePermission();
   const toggleOnSiteMutation = useToggleOnSite();
   const toggleOnFieldMutation = toggleOnSiteMutation;
+  const updateEmployeeShiftTimingMutation = useUpdateEmployeeShiftTiming();
 
   // Helper formatting for timestamps
   const formatTimeOnly = (isoString) => {
@@ -248,6 +261,9 @@ export const ManualAttendancePage = () => {
           end_date: payload.end_date,
           leave_type: 'ON_DUTY',
           leave_days: diffDays,
+          client_name: payload.client_name,
+          client_code: payload.client_code,
+          place_of_visit: payload.place_of_visit,
           reason: payload.reason || 'Multi-Day On Duty Assignment',
           created_by: payload.created_by,
         });
@@ -846,7 +862,7 @@ export const ManualAttendancePage = () => {
                 <th className="px-4 py-3">Source / Device</th>
                 <th className="px-4 py-3">Check IN</th>
                 <th className="px-4 py-3">Check OUT</th>
-                {/* <th className="px-4 py-3">Scheduled OUT</th> */}
+                <th className="px-4 py-3">Scheduled OUT</th>
                 <th className="px-4 py-3">Attendance Status</th>
                 <th className="px-4 py-3">Fine & Permission</th>
                 <th className="px-4 py-3">Confirmation & Notes</th>
@@ -873,7 +889,7 @@ export const ManualAttendancePage = () => {
                 </tr>
               ) : (
                 filteredRecords.map((rec) => {
-                  const scheduledCheckout = getEmployeeCheckoutTime(rec.employee_code);
+                  const scheduledCheckout = getEmployeeCheckoutTime(rec.employee_code, rec);
                   const isSpecialShift = scheduledCheckout === '18:45';
                   const hasDistinctOut = rec.last_out && rec.last_out !== rec.first_in;
                   const earlyMinutes = checkEarlyCheckout(hasDistinctOut ? rec.last_out : null, scheduledCheckout);
@@ -978,7 +994,7 @@ export const ManualAttendancePage = () => {
                       <td className="px-4 py-3">
                         <button
                           type="button"
-                          onClick={(e) => toggleEmployeeShift(rec.employee_code, e)}
+                          onClick={(e) => toggleEmployeeShift(rec, e)}
                           title="Click to toggle between 7:30 PM (Standard) and 6:45 PM (Special Shift)"
                           className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold border cursor-pointer transition-colors ${isSpecialShift
                             ? 'bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100'
@@ -1213,9 +1229,9 @@ export const ManualAttendancePage = () => {
           isOpen={Boolean(selectedForReview)}
           onClose={() => setSelectedForReview(null)}
           timesheet={selectedForReview}
-          defaultCheckoutTime={getEmployeeCheckoutTime(selectedForReview.employee_code)}
+          defaultCheckoutTime={getEmployeeCheckoutTime(selectedForReview.employee_code, selectedForReview)}
           onRegularize={handleReviewSubmit}
-          isLoading={saveDailyReviewMutation.isPending}
+          isLoading={saveDailyReviewMutation.isPending || createLeaveMutation.isPending}
         />
       )}
 

@@ -40,6 +40,8 @@ import {
   useDownloadDeviceLogs,
   useToggleOnSite,
   useUpdateEmployeeShiftTiming,
+  useCreateLeave,
+  useCreatePermission,
 } from '../../api/attendanceApi';
 import RegularizeModal from './RegularizeModal';
 import HolidayManagementModal from './HolidayManagementModal';
@@ -176,6 +178,8 @@ export const UnifiedDailyAttendancePage = () => {
   });
 
   const saveDailyReviewMutation = useSaveDailyReview();
+  const createLeaveMutation = useCreateLeave();
+  const createPermissionMutation = useCreatePermission();
   const saveLateFineMutation = useSaveLateFine();
   const updateEmployeeShiftTimingMutation = useUpdateEmployeeShiftTiming();
   const downloadLogsMutation = useDownloadDeviceLogs();
@@ -481,6 +485,39 @@ export const UnifiedDailyAttendancePage = () => {
   // Handle Review Submission (from RegularizeModal)
   const handleReviewSubmit = async (payload) => {
     try {
+      if (payload.is_multi_day_on_duty) {
+        const start = new Date(payload.start_date);
+        const end = new Date(payload.end_date);
+        const diffDays = Math.max(1, Math.ceil(Math.abs(end - start) / (1000 * 60 * 60 * 24)) + 1);
+
+        await createLeaveMutation.mutateAsync({
+          employee_code: payload.employee_code,
+          start_date: payload.start_date,
+          end_date: payload.end_date,
+          leave_type: 'ON_DUTY',
+          leave_days: diffDays,
+          client_name: payload.client_name,
+          client_code: payload.client_code,
+          place_of_visit: payload.place_of_visit,
+          reason: payload.reason || 'Multi-Day On Duty Assignment',
+          created_by: payload.created_by,
+        });
+
+        if (payload.apply_permission && payload.permission_minutes > 0) {
+          await createPermissionMutation.mutateAsync({
+            employee_code: payload.employee_code,
+            attendance_date: payload.start_date,
+            permission_minutes: payload.permission_minutes,
+            created_by: payload.created_by,
+          });
+        }
+
+        setSelectedForReview(null);
+        showToast(`On Duty (${diffDays} days: ${payload.start_date} to ${payload.end_date}) saved for ${payload.employee_code}.`);
+        refetch();
+        return;
+      }
+
       await saveDailyReviewMutation.mutateAsync({
         ...payload,
         attendance_date: payload.attendance_date || selectedDate,
@@ -1413,7 +1450,7 @@ export const UnifiedDailyAttendancePage = () => {
           timesheet={selectedForReview}
           defaultCheckoutTime={getEmployeeCheckoutTime(selectedForReview.employee_code, selectedForReview)}
           onRegularize={handleReviewSubmit}
-          isLoading={saveDailyReviewMutation.isPending}
+          isLoading={saveDailyReviewMutation.isPending || createLeaveMutation.isPending}
         />
       )}
 

@@ -876,6 +876,7 @@ export default function OfficeExpenseManagement() {
         fund_id: null,
         reference: settleForm.reference || undefined,
         remarks: settleForm.remarks || undefined,
+        sync_to_ledger: Boolean(settleForm.syncToLedger),
       });
 
       refetchFundBalance();
@@ -887,7 +888,12 @@ export default function OfficeExpenseManagement() {
       const txId = res?.ledger_transaction_id || res?.data?.ledger_transaction_id;
 
       showNotification(
-        `Settled ${money(amt)} for ${settlingVendor.vendor} (${currentPeriodMonth})! ${txId ? `Petty cash debited (Tx #${txId}).` : 'Recorded in Petty Cash Ledger.'
+        `Settled ${money(amt)} for ${settlingVendor.vendor} (${currentPeriodMonth})! ${
+          txId
+            ? `Petty cash debited (Tx #${txId}).`
+            : settleForm.syncToLedger
+            ? 'Recorded in Petty Cash Ledger.'
+            : 'Settled without Petty Cash debit.'
         }`,
         'success'
       );

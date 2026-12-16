@@ -45,6 +45,7 @@ export const masterApi = {
    * POST /api/v1/master/items
    */
   createItem: async (payload) => {
+    const rawSerial = payload.SerialNo !== undefined ? payload.SerialNo : payload.serialNo;
     const formattedPayload = {
       ProductType: payload.ProductType || payload.productType || 'ESSL',
       ItemCode: String(payload.ItemCode || payload.itemCode || '').trim(),
@@ -52,7 +53,7 @@ export const masterApi = {
       ItemType: payload.ItemType || payload.itemType || 'Face Recognition Terminal',
       HSNCode: String(payload.HSNCode || payload.hsnCode || '8543').trim(),
       UOM: payload.UOM || payload.uom || 'Pcs',
-      SerialNo: payload.SerialNo || payload.serialNo || 'YES',
+      SerialNo: rawSerial !== undefined && rawSerial !== null ? String(rawSerial) : 'YES',
       Status: payload.Status || payload.status || 'ACTIVE',
     };
 
@@ -64,14 +65,15 @@ export const masterApi = {
    * PUT /api/v1/master/items/{item_code}
    */
   updateItem: async (itemCode, payload) => {
+    const pick = (a, b) => (a !== undefined ? a : b);
     const formattedPayload = {
-      ProductType: payload.ProductType || payload.productType,
-      ItemDescription: payload.ItemDescription || payload.itemDescription,
-      ItemType: payload.ItemType || payload.itemType,
-      HSNCode: payload.HSNCode || payload.hsnCode,
-      UOM: payload.UOM || payload.uom,
-      SerialNo: payload.SerialNo || payload.serialNo,
-      Status: payload.Status || payload.status,
+      ProductType: pick(payload.ProductType, payload.productType),
+      ItemDescription: pick(payload.ItemDescription, payload.itemDescription),
+      ItemType: pick(payload.ItemType, payload.itemType),
+      HSNCode: pick(payload.HSNCode, payload.hsnCode),
+      UOM: pick(payload.UOM, payload.uom),
+      SerialNo: pick(payload.SerialNo, payload.serialNo),
+      Status: pick(payload.Status, payload.status),
     };
 
     return await apiClient.put(

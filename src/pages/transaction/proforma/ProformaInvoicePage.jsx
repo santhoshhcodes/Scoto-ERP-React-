@@ -260,20 +260,43 @@ export const ProformaInvoicePage = () => {
     handleFetchNextTransNo(selectedFinYear);
   };
 
+  const toInputDate = (val) => {
+    const fallback = new Date().toISOString().split('T')[0];
+    if (!val) return fallback;
+    const s = String(val).trim();
+    const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (isoMatch) {
+      return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+    }
+    const dmyMatch = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (dmyMatch) {
+      return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+    }
+    return fallback;
+  };
+
   const handleOpenEdit = (pi) => {
     setEditingTransNo(pi.TransNo);
     setNotification(null);
     setEditingItemIndex(null);
     setTransNoCheckStatus({ checking: false, exists: false, available: false, message: '' });
+    const normalizedItems = (pi.Items || []).map((it) => {
+      const parsedGst = parseFloat(String(it.GST ?? '').replace('%', '').trim());
+      return {
+        ...it,
+        GST: !isNaN(parsedGst) ? parsedGst : 18,
+      };
+    });
     const hasIgst =
       Number(pi.TotalIGSTAmount || 0) > 0 ||
-      (pi.Items || []).some((it) => Number(it.IGST || 0) > 0);
+      normalizedItems.some((it) => Number(it.IGST || 0) > 0);
     setIsInterState(hasIgst);
     setFormHeader({
+      FinYearVal: pi.FinYearVal || '',
       TransNo: pi.TransNo,
-      TransDate: pi.TransDate || new Date().toISOString().split('T')[0],
+      TransDate: toInputDate(pi.TransDate),
       QuotationNo: pi.QuotationNo || '',
-      QuotationDate: pi.QuotationDate || new Date().toISOString().split('T')[0],
+      QuotationDate: toInputDate(pi.QuotationDate || pi.TransDate),
       CustomerCode: pi.CustomerCode || '',
       CustomerName: pi.CustomerName || '',
       Remarks: pi.Remarks || '',
@@ -281,7 +304,7 @@ export const ProformaInvoicePage = () => {
       RoundType: pi.RoundType || 'None',
       RoundOff: pi.RoundOff || 0,
     });
-    setGridItems(pi.Items || []);
+    setGridItems(normalizedItems);
     setCurrentRow(INITIAL_ITEM_ROW);
     setViewMode('form');
   };
@@ -473,11 +496,12 @@ export const ProformaInvoicePage = () => {
                 onClick={() =>
                   handleOpenPrintModal({
                     ...formHeader,
-                    TotalItemAmount: gridItems.reduce((acc, it) => acc + Number(it.ItemValue || 0), 0),
-                    TotalCGSTAmount: gridItems.reduce((acc, it) => acc + Number(it.CGST || 0), 0),
-                    TotalSGSTAmount: gridItems.reduce((acc, it) => acc + Number(it.SGST || 0), 0),
-                    TotalIGSTAmount: gridItems.reduce((acc, it) => acc + Number(it.IGST || 0), 0),
-                    FinalNetAmount: gridItems.reduce((acc, it) => acc + Number(it.NetAmount || 0), 0),
+                    TotalItemAmount: totalItemAmount,
+                    TotalCGSTAmount: totalCGSTAmount,
+                    TotalSGSTAmount: totalSGSTAmount,
+                    TotalIGSTAmount: totalIGSTAmount,
+                    TotalAmount: totalAmount,
+                    FinalNetAmount: finalNetAmount,
                     Items: gridItems,
                   })
                 }
@@ -536,9 +560,12 @@ export const ProformaInvoicePage = () => {
                     value={formHeader.TransNo}
                     onChange={(e) => handleTransNoChange(e.target.value)}
                     onBlur={() => checkTransNoAvailability(formHeader.TransNo, editingTransNo)}
+                    disabled={Boolean(editingTransNo)}
                     placeholder="e.g. SP2627-001"
                     className={`w-full pl-9 pr-9 py-2 text-sm rounded-lg border font-mono font-bold transition-colors ${
-                      transNoCheckStatus.exists
+                      editingTransNo
+                        ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                        : transNoCheckStatus.exists
                         ? 'border-rose-400 bg-rose-50/30 text-rose-900 focus:ring-2 focus:ring-rose-400 focus:border-rose-500'
                         : transNoCheckStatus.available
                         ? 'border-emerald-300 bg-emerald-50/20 text-slate-900 focus:ring-2 focus:ring-emerald-400 focus:border-emerald-500'
@@ -680,6 +707,7 @@ export const ProformaInvoicePage = () => {
                     );
                     setCurrentRow((prev) => ({
                       ...prev,
+                      ItemCode: matched?.ItemCode || prev.ItemCode,
                       ProductType: val,
                       HSNCode: matched?.HSNCode || prev.HSNCode,
                     }));

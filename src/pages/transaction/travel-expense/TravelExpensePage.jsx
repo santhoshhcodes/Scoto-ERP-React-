@@ -321,7 +321,7 @@ export const TravelExpensePage = () => {
         setShowDetailModal(false);
       }
     } catch (err) {
-      showToast(err.response?.data?.detail || err.message || 'Settlement failed.', 'error');
+      showToast(err.message || err.response?.data?.detail || 'Settlement failed.', 'error');
     }
   };
 
@@ -334,7 +334,7 @@ export const TravelExpensePage = () => {
       setDeleteConfirmClaim(null);
       if (showDetailModal) setShowDetailModal(false);
     } catch (err) {
-      showToast(err.response?.data?.detail || 'Delete failed.', 'error');
+      showToast(err.message || err.response?.data?.detail || 'Delete failed.', 'error');
     }
   };
 
@@ -1538,7 +1538,8 @@ export const TravelExpensePage = () => {
 const CreateClaimModal = ({ onClose, employees, availablePettyCash, onSuccess }) => {
   const todayStr = new Date().toISOString().split('T')[0];
 
-  const [employeeCode, setEmployeeCode] = useState(employees[0]?.employee_code || '');
+  const [selectedEmployeeCode, setSelectedEmployeeCode] = useState(null);
+  const employeeCode = selectedEmployeeCode !== null ? selectedEmployeeCode : (employees[0]?.employee_code || '');
   const [travelStartDate, setTravelStartDate] = useState(todayStr);
   const [travelEndDate, setTravelEndDate] = useState(todayStr);
   const [clientSearchTerm, setClientSearchTerm] = useState('');
@@ -1645,7 +1646,7 @@ const CreateClaimModal = ({ onClose, employees, availablePettyCash, onSuccess })
       const res = await createMutation.mutateAsync(payload);
       onSuccess(res);
     } catch (err) {
-      setFormError(err.response?.data?.detail || 'Failed to submit claim.');
+      setFormError(err.message || err.response?.data?.detail || 'Failed to submit claim.');
     }
   };
 
@@ -1683,10 +1684,11 @@ const CreateClaimModal = ({ onClose, employees, availablePettyCash, onSuccess })
               </label>
               <select
                 value={employeeCode}
-                onChange={(e) => setEmployeeCode(e.target.value)}
+                onChange={(e) => setSelectedEmployeeCode(e.target.value)}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-800"
                 required
               >
+                <option value="">-- Select Staff Member --</option>
                 {employees.map((emp) => (
                   <option key={emp.employee_code} value={emp.employee_code}>
                     {emp.employee_code} - {emp.employee_name}

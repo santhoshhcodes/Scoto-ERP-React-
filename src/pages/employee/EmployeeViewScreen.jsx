@@ -62,16 +62,19 @@ export const EmployeeViewScreen = ({
 
   const formatDate = (dateStr) => {
     if (!dateStr) return '—';
+    const raw = String(dateStr).split('T')[0].trim();
+    if (!raw || raw.startsWith('1900-01-01')) return '—';
     try {
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) return String(dateStr).split('T')[0];
+      const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(dateStr);
+      if (isNaN(d.getTime())) return raw;
       return d.toLocaleDateString('en-US', {
         year: 'numeric',
         month: 'short',
         day: 'numeric',
       });
     } catch {
-      return String(dateStr).split('T')[0];
+      return raw;
     }
   };
 

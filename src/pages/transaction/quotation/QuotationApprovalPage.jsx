@@ -166,7 +166,7 @@ export const QuotationApprovalPage = () => {
                   TransDate
                 </SortableHeader>
                 <SortableHeader
-                  sortKey="SuppName"
+                  sortKey="CustomerName"
                   sortConfig={sortConfig}
                   onSort={requestSort}
                   className="px-4 py-3"
@@ -174,7 +174,7 @@ export const QuotationApprovalPage = () => {
                   SuppName / Customer
                 </SortableHeader>
                 <SortableHeader
-                  sortKey="NetAmount"
+                  sortKey="FinalNetAmount"
                   sortConfig={sortConfig}
                   onSort={requestSort}
                   align="right"

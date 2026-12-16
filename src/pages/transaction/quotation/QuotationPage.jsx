@@ -288,19 +288,45 @@ export const QuotationPage = () => {
     handleFetchNextTransNo(selectedFinYear);
   };
 
+  const toInputDate = (val) => {
+    const fallback = new Date().toISOString().split('T')[0];
+    if (!val) return fallback;
+    const s = String(val).trim();
+    const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (isoMatch) {
+      return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+    }
+    const dmyMatch = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (dmyMatch) {
+      return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+    }
+    return fallback;
+  };
+
   // Open Form for Editing
   const handleOpenEdit = (quotation) => {
     setEditingTransNo(quotation.TransNo);
     setNotification(null);
     setEditingItemIndex(null);
     setTransNoCheckStatus({ checking: false, exists: false, available: false, message: '' });
+    const normalizedItems = (quotation.Items || []).map((it) => {
+      const parsedGst = parseFloat(String(it.GST ?? '').replace('%', '').trim());
+      return {
+        ...it,
+        GST: !isNaN(parsedGst) ? parsedGst : 18,
+      };
+    });
     const hasIgst =
       Number(quotation.TotalIGSTAmount || 0) > 0 ||
-      (quotation.Items || []).some((it) => Number(it.IGST || 0) > 0);
+      normalizedItems.some((it) => Number(it.IGST || 0) > 0);
     setIsInterState(hasIgst);
     setFormHeader({
+      FinYearVal: quotation.FinYearVal || '',
+      BaseTransNo: quotation.BaseTransNo || quotation.TransNo,
+      RevNo: quotation.RevNo ?? 0,
+      RevLabel: quotation.RevLabel || '',
       TransNo: quotation.TransNo,
-      TransDate: quotation.TransDate || new Date().toISOString().split('T')[0],
+      TransDate: toInputDate(quotation.TransDate),
       ProdType: quotation.ProdType || '1',
       CustomerCode: quotation.CustomerCode || '',
       CustomerName: quotation.CustomerName || '',
@@ -311,10 +337,10 @@ export const QuotationPage = () => {
       RoundType: quotation.RoundType || 'None',
       RoundOff: quotation.RoundOff || 0,
     });
-    setGridItems(quotation.Items || []);
+    setGridItems(normalizedItems);
     setCurrentRow({
       ...INITIAL_ITEM_ROW,
-      order_id: String((quotation.Items?.length || 0) + 1),
+      order_id: String(normalizedItems.length + 1),
     });
     setViewMode('form');
   };
@@ -333,6 +359,7 @@ export const QuotationPage = () => {
       if (field === 'ProductType') {
         const matchedItem = availableItems.find((i) => i.ItemType === value || i.ItemDescription === value);
         if (matchedItem) {
+          updated.ItemCode = matchedItem.ItemCode || updated.ItemCode;
           updated.HSNCode = matchedItem.HSNCode || updated.HSNCode;
           updated.UOM = matchedItem.UOM || updated.UOM;
           updated.Prod_highlight = matchedItem.ItemDescription || updated.Prod_highlight;
@@ -533,11 +560,12 @@ export const QuotationPage = () => {
                 onClick={() =>
                   handleOpenPrintModal({
                     ...formHeader,
-                    TotalItemAmount: gridItems.reduce((acc, it) => acc + Number(it.ItemValue || 0), 0),
-                    TotalCGSTAmount: gridItems.reduce((acc, it) => acc + Number(it.CGST || 0), 0),
-                    TotalSGSTAmount: gridItems.reduce((acc, it) => acc + Number(it.SGST || 0), 0),
-                    TotalIGSTAmount: gridItems.reduce((acc, it) => acc + Number(it.IGST || 0), 0),
-                    FinalNetAmount: gridItems.reduce((acc, it) => acc + Number(it.NetAmount || 0), 0),
+                    TotalItemAmount: totalItemAmount,
+                    TotalCGSTAmount: totalCGSTAmount,
+                    TotalSGSTAmount: totalSGSTAmount,
+                    TotalIGSTAmount: totalIGSTAmount,
+                    TotalAmount: totalAmount,
+                    FinalNetAmount: finalNetAmount,
                     Items: gridItems,
                   })
                 }
@@ -599,9 +627,12 @@ export const QuotationPage = () => {
                     value={formHeader.TransNo}
                     onChange={(e) => handleTransNoChange(e.target.value)}
                     onBlur={() => checkTransNoAvailability(formHeader.TransNo, editingTransNo)}
+                    disabled={Boolean(editingTransNo)}
                     placeholder="e.g. SQ2627-001"
                     className={`w-full pl-9 pr-9 py-2 text-sm rounded-lg border font-mono font-bold transition-colors ${
-                      transNoCheckStatus.exists
+                      editingTransNo
+                        ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                        : transNoCheckStatus.exists
                         ? 'border-rose-400 bg-rose-50/30 text-rose-900 focus:ring-2 focus:ring-rose-400 focus:border-rose-500'
                         : transNoCheckStatus.available
                         ? 'border-emerald-300 bg-emerald-50/20 text-slate-900 focus:ring-2 focus:ring-emerald-400 focus:border-emerald-500'
@@ -1489,7 +1520,10 @@ export const QuotationPage = () => {
           documentType="QUOTATION"
           documentData={printDoc}
           clientLedger={availableLedgers.find(
-            (l) => l.LedgerName === printDoc.CustomerName || l.LedgerCode === printDoc.SuppCode
+            (l) =>
+              l.LedgerName === printDoc.CustomerName ||
+              (printDoc.CustomerCode && l.LedgerCode === printDoc.CustomerCode) ||
+              (printDoc.SuppCode && l.LedgerCode === printDoc.SuppCode)
           )}
           onDownloadExcel={() => handleDownloadExcel(printDoc.TransNo)}
           isDownloading={downloadingTransNo === printDoc.TransNo}

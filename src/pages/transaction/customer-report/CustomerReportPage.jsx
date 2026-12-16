@@ -1317,6 +1317,7 @@ export const CustomerReportPage = () => {
                           <th className="px-3 py-3 text-right">Cash / Bank (₹)</th>
                           <th className="px-3 py-3 text-right">TDS (₹)</th>
                           <th className="px-3 py-3 text-right">Total Settled (₹)</th>
+                          <th className="px-3 py-3 text-center">Receiving Date</th>
                           <th className="px-3 py-3 text-right">Balance Due (₹)</th>
                           <th className="px-3 py-3 text-center">Status</th>
                           <th className="px-3 py-3 text-center">Action / Pay</th>
@@ -1334,6 +1335,16 @@ export const CustomerReportPage = () => {
                           const inv_cash = Math.max(0, settled - inv_tds);
                           const due = Number(inv.balance_due) || 0;
                           const status = inv.payment_status_label || 'Pending';
+                          const receivingDates = [
+                            ...new Set(
+                              matched
+                                .map((m) => m.receipt_date || m.voucher_date)
+                                .filter(Boolean)
+                            ),
+                          ];
+                          const receivingDateText =
+                            inv.receiving_date ||
+                            (receivingDates.length > 0 ? receivingDates.join(', ') : '-');
 
                           return (
                             <React.Fragment key={idx}>
@@ -1388,6 +1399,9 @@ export const CustomerReportPage = () => {
                                 </td>
                                 <td className="px-3 py-2.5 text-right text-emerald-800 font-bold">
                                   {settled > 0 ? fmt(settled) : '-'}
+                                </td>
+                                <td className="px-3 py-2.5 text-center font-sans text-slate-600 whitespace-nowrap">
+                                  {receivingDateText || '-'}
                                 </td>
                                 <td className="px-3 py-2.5 text-right font-black text-rose-700">
                                   {due > 0 ? fmt(due) : '-'}
@@ -1456,7 +1470,7 @@ export const CustomerReportPage = () => {
                               {/* Expanded Row: Matched Payment Receipts */}
                               {isExpanded && (
                                 <tr className="bg-slate-50/90 font-sans">
-                                  <td colSpan={13} className="px-6 py-3 border-y border-indigo-100">
+                                  <td colSpan={14} className="px-6 py-3 border-y border-indigo-100">
                                     <div className="space-y-1.5">
                                       <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider block">
                                         Matched Payments &amp; Receipts for {inv.InvoiceNo || inv.TransNo}:
@@ -1570,6 +1584,7 @@ export const CustomerReportPage = () => {
                               )
                             )}
                           </td>
+                          <td className="px-3 py-3"></td>
                           <td className="px-3 py-3 text-right text-rose-700 font-black">
                             {fmt(
                               filteredInvoices.reduce(

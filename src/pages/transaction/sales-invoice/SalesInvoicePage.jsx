@@ -103,6 +103,7 @@ export const SalesInvoicePage = () => {
   const deleteInvoiceMutation = useDeleteSalesInvoice();
   const downloadInvoiceExcelMutation = useDownloadSalesInvoiceExcel();
   const [downloadingTransNo, setDownloadingTransNo] = useState(null);
+  const [loadingEditTransNo, setLoadingEditTransNo] = useState(null);
   const [printDoc, setPrintDoc] = useState(null);
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
@@ -187,35 +188,49 @@ export const SalesInvoicePage = () => {
       const res = await transactionApi.getProformaByNo(proformaNo);
       const pfData = res?.data;
       if (pfData) {
+        const cust = availableLedgers.find(
+          (l) => l.LedgerName === pfData.CustomerName || l.LedgerCode === pfData.CustomerCode
+        );
+        const inter =
+          Number(pfData.TotalIGSTAmount || 0) > 0 ||
+          (pfData.Items || []).some((it) => Number(it.IGST || 0) > 0) ||
+          checkIsInterState(cust);
+        setIsInterState(inter);
         setFormHeader((prev) => ({
           ...prev,
           InvoiceNo: pfData.TransNo || proformaNo,
-          InvoiceDate: pfData.TransDate || prev.InvoiceDate,
+          InvoiceDate: toInputDate(pfData.TransDate) || prev.InvoiceDate,
           CustomerCode: pfData.CustomerCode || prev.CustomerCode,
           CustomerName: pfData.CustomerName || prev.CustomerName,
+          GST: cust?.GSTNo || pfData.GST || prev.GST || '',
           Remarks: pfData.Remarks || prev.Remarks,
+          RoundType: pfData.RoundType || 'None',
+          RoundOff: pfData.RoundOff || 0,
         }));
         if (pfData.Items && pfData.Items.length > 0) {
           const mappedItems = pfData.Items.map((item) => {
-            const qty = Number(item.Qty) || 1;
-            const rate = Number(item.Rate) || 0;
-            const itemVal = Number(item.ItemValue) || qty * rate;
-            const gst = Number(item.GST) || 18;
-            const halfGst = (itemVal * (gst / 2)) / 100;
-            return {
-              ItemCode: item.ItemCode || '',
-              ProductType: item.ProductType || '',
-              HSNCode: item.HSNCode || '',
-              Qty: qty,
-              Rate: rate,
-              ItemValue: itemVal,
-              GST: gst,
-              CGST: Number(item.CGST) || halfGst,
-              SGST: Number(item.SGST) || halfGst,
-              IGST: Number(item.IGST) || 0,
-              NetAmount: Number(item.NetAmount) || (itemVal + halfGst * 2),
-              SerialNo: '',
-            };
+            const qty = Number(item.Qty ?? 1);
+            const rate = Number(item.Rate ?? 0);
+            const itemVal = item.ItemValue !== undefined && item.ItemValue !== null ? Number(item.ItemValue) : qty * rate;
+            const parsedGst = parseFloat(String(item.GST ?? '').replace('%', '').trim());
+            const gst = !isNaN(parsedGst) ? parsedGst : 18;
+            return calculateRowTax(
+              {
+                ItemCode: item.ItemCode || '',
+                ProductType: item.ProductType || '',
+                HSNCode: item.HSNCode || '',
+                Qty: qty,
+                Rate: rate,
+                ItemValue: itemVal,
+                GST: gst,
+                CGST: Number(item.CGST || 0),
+                SGST: Number(item.SGST || 0),
+                IGST: Number(item.IGST || 0),
+                NetAmount: Number(item.NetAmount || itemVal),
+                SerialNo: '',
+              },
+              inter
+            );
           });
           setGridItems(mappedItems);
         }
@@ -329,31 +344,98 @@ export const SalesInvoicePage = () => {
     handleFetchNextTransNo(selectedFinYear);
   };
 
-  // Open Edit Form
-  const handleOpenEdit = (invoice) => {
-    setEditingTransNo(invoice.TransNo);
+  // Helper: Normalize backend date string into YYYY-MM-DD for <input type="date">
+  const toInputDate = (val) => {
+    const fallback = new Date().toISOString().split('T')[0];
+    if (!val) return fallback;
+    const s = String(val).trim();
+    const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (isoMatch) {
+      return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+    }
+    const dmyMatch = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (dmyMatch) {
+      return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+    }
+    return fallback;
+  };
+
+  // Open Edit Form (fetch full header, line items & serials by TransNo)
+  const handleOpenEdit = async (invoice) => {
+    if (!invoice?.TransNo) return;
+    setLoadingEditTransNo(invoice.TransNo);
     setNotification(null);
     setEditingItemIndex(null);
     setTransNoCheckStatus({ checking: false, exists: false, available: false, message: '' });
-    const hasIgst =
-      Number(invoice.TotalIGSTAmount || 0) > 0 ||
-      (invoice.Items || []).some((it) => Number(it.IGST || 0) > 0);
-    setIsInterState(hasIgst);
-    setFormHeader({
-      TransNo: invoice.TransNo,
-      TransDate: invoice.TransDate || new Date().toISOString().split('T')[0],
-      InvoiceNo: invoice.InvoiceNo || '',
-      InvoiceDate: invoice.InvoiceDate || new Date().toISOString().split('T')[0],
-      GRN: invoice.GRN || '',
-      CustomerCode: invoice.CustomerCode || '',
-      CustomerName: invoice.CustomerName || '',
-      Remarks: invoice.Remarks || '',
-      ApprovalStatus: invoice.ApprovalStatus || 'Approved',
-      RoundType: invoice.RoundType || 'None',
-      RoundOff: invoice.RoundOff || 0,
+
+    let fullInvoice;
+    try {
+      const res = await transactionApi.getSalesInvoiceByNo(invoice.TransNo);
+      fullInvoice = res?.data || res || invoice;
+    } catch (err) {
+      console.error('Failed to fetch sales invoice details for edit:', err);
+      setNotification({
+        type: 'error',
+        message: err?.response?.data?.detail || err.message || `Failed to load details for ${invoice.TransNo}.`,
+      });
+      setLoadingEditTransNo(null);
+      return;
+    }
+
+    const normalizedItems = (fullInvoice.Items || []).map((it) => {
+      const parsedGst = parseFloat(String(it.GST ?? '').replace('%', '').trim());
+      return {
+        ...it,
+        ItemCode: it.ItemCode || '',
+        ProductType: it.ProductType || '',
+        HSNCode: it.HSNCode || '',
+        Qty: Number(it.Qty || 0),
+        Rate: Number(it.Rate || 0),
+        ItemValue: Number(it.ItemValue || 0),
+        SerialNo: it.SerialNo || '',
+        GST: !isNaN(parsedGst) ? parsedGst : 18,
+        CGST: Number(it.CGST || 0),
+        SGST: Number(it.SGST || 0),
+        IGST: Number(it.IGST || 0),
+        NetAmount: Number(it.NetAmount || 0),
+      };
     });
-    setGridItems(invoice.Items || []);
-    setSerialDetails(invoice.SerialDetails || []);
+
+    const rOff = Number(fullInvoice.RoundOff || 0);
+    const totalAmtVal = Number(fullInvoice.TotalAmount || 0);
+    const netAmtVal = Number(fullInvoice.FinalNetAmount ?? totalAmtVal);
+    let resolvedRoundType = 'None';
+    if (typeof fullInvoice.RoundType === 'string' && ['Add', 'Less', 'None'].includes(fullInvoice.RoundType)) {
+      resolvedRoundType = fullInvoice.RoundType;
+    } else if (rOff > 0) {
+      resolvedRoundType = netAmtVal < totalAmtVal ? 'Less' : 'Add';
+    }
+
+    const hasIgst =
+      Number(fullInvoice.TotalIGSTAmount || 0) > 0 ||
+      normalizedItems.some((it) => Number(it.IGST || 0) > 0);
+    setIsInterState(hasIgst);
+    setEditingTransNo(fullInvoice.TransNo);
+    setFormHeader({
+      FinYearVal: fullInvoice.FinYearVal || '',
+      TransNo: fullInvoice.TransNo,
+      TransDate: toInputDate(fullInvoice.TransDate),
+      InvoiceNo: fullInvoice.InvoiceNo || '',
+      InvoiceDate: toInputDate(fullInvoice.InvoiceDate || fullInvoice.TransDate),
+      GRN: fullInvoice.GRN || '',
+      CustomerCode: fullInvoice.CustomerCode || '',
+      CustomerName: fullInvoice.CustomerName || '',
+      GST: fullInvoice.GST || '',
+      Remarks: fullInvoice.Remarks || '',
+      ApprovalStatus: fullInvoice.ApprovalStatus || 'Approved',
+      RoundType: resolvedRoundType,
+      RoundOff: rOff,
+    });
+    setGridItems(normalizedItems);
+    setSerialDetails(fullInvoice.Serials || fullInvoice.SerialDetails || []);
+    setCurrentRow(INITIAL_ITEM_ROW);
+    setCurrentSerial(INITIAL_SERIAL_ROW);
+    setLoadingEditTransNo(null);
     setViewMode('form');
   };
 
@@ -474,7 +556,7 @@ export const SalesInvoicePage = () => {
       ...formHeader,
       FinYearVal: formHeader.FinYearVal || getFullFinYear(selectedFinYear, formHeader.TransDate),
       Items: gridItems,
-      SerialDetails: serialDetails,
+      Serials: serialDetails,
       TotalQty: totalQty,
       TotalItemAmount: totalItemAmount,
       TotalCGSTAmount: totalCGSTAmount,
@@ -585,12 +667,14 @@ export const SalesInvoicePage = () => {
                 onClick={() =>
                   handleOpenPrintModal({
                     ...formHeader,
-                    TotalItemAmount: gridItems.reduce((acc, it) => acc + Number(it.ItemValue || 0), 0),
-                    TotalCGSTAmount: gridItems.reduce((acc, it) => acc + Number(it.CGST || 0), 0),
-                    TotalSGSTAmount: gridItems.reduce((acc, it) => acc + Number(it.SGST || 0), 0),
-                    TotalIGSTAmount: gridItems.reduce((acc, it) => acc + Number(it.IGST || 0), 0),
-                    FinalNetAmount: gridItems.reduce((acc, it) => acc + Number(it.NetAmount || 0), 0),
+                    TotalItemAmount: totalItemAmount,
+                    TotalCGSTAmount: totalCGSTAmount,
+                    TotalSGSTAmount: totalSGSTAmount,
+                    TotalIGSTAmount: totalIGSTAmount,
+                    TotalAmount: totalAmount,
+                    FinalNetAmount: finalNetAmount,
                     Items: gridItems,
+                    Serials: serialDetails,
                   })
                 }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 shadow-xs hover:bg-emerald-100 transition-colors cursor-pointer"
@@ -651,9 +735,12 @@ export const SalesInvoicePage = () => {
                     value={formHeader.TransNo}
                     onChange={(e) => handleTransNoChange(e.target.value)}
                     onBlur={() => checkTransNoAvailability(formHeader.TransNo, editingTransNo)}
+                    disabled={Boolean(editingTransNo)}
                     placeholder="e.g. SI2627-001"
                     className={`w-full pl-9 pr-9 py-2 text-xs rounded-lg border font-mono font-bold transition-colors ${
-                      transNoCheckStatus.exists
+                      editingTransNo
+                        ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                        : transNoCheckStatus.exists
                         ? 'border-rose-400 bg-rose-50/30 text-rose-900 focus:ring-2 focus:ring-rose-400 focus:border-rose-500'
                         : transNoCheckStatus.available
                         ? 'border-emerald-300 bg-emerald-50/20 text-slate-900 focus:ring-2 focus:ring-emerald-400 focus:border-emerald-500'
@@ -785,6 +872,7 @@ export const SalesInvoicePage = () => {
                       ...formHeader,
                       CustomerName: name,
                       CustomerCode: matched?.LedgerCode || formHeader.CustomerCode,
+                      GST: matched ? (matched.GSTNo || '') : formHeader.GST,
                     });
                     if (gridItems.length > 0) {
                       setGridItems((prev) => prev.map((item) => calculateRowTax(item, inter)));
@@ -1578,10 +1666,15 @@ export const SalesInvoicePage = () => {
                         <button
                           type="button"
                           onClick={() => handleOpenEdit(inv)}
-                          className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 transition-colors cursor-pointer"
+                          disabled={loadingEditTransNo === inv.TransNo}
+                          className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 transition-colors cursor-pointer disabled:opacity-50"
                           title="Edit Invoice"
                         >
-                          <Edit2 className="h-4 w-4" />
+                          {loadingEditTransNo === inv.TransNo ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Edit2 className="h-4 w-4" />
+                          )}
                         </button>
                         <button
                           type="button"

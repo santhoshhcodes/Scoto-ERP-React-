@@ -52,13 +52,16 @@ export const ManualLateFinePage = () => {
     }
   });
 
-  const getEmployeeCheckoutTime = (empCode) => {
-    return shiftSettings[empCode]?.checkoutTime || '19:30';
+  const getEmployeeCheckoutTime = (empCode, rec = null) => {
+    const dbSched = rec?.scheduled_checkout ? String(rec.scheduled_checkout).slice(0, 5) : null;
+    return dbSched || shiftSettings[empCode]?.checkoutTime || '19:30';
   };
 
-  const toggleEmployeeShift = async (empCode, e) => {
+  const toggleEmployeeShift = async (recOrCode, e) => {
     if (e) e.stopPropagation();
-    const current = getEmployeeCheckoutTime(empCode);
+    const empCode = typeof recOrCode === 'string' ? recOrCode : recOrCode?.employee_code;
+    const rec = typeof recOrCode === 'object' ? recOrCode : null;
+    const current = getEmployeeCheckoutTime(empCode, rec);
     const updated = current === '19:30' ? '18:45' : '19:30';
     const nextSettings = {
       ...shiftSettings,
@@ -249,7 +252,7 @@ export const ManualLateFinePage = () => {
     const initialEarlyPerm = record.early_permission_minutes || 0;
     const initialClosing = record.scheduled_checkout
       ? String(record.scheduled_checkout).slice(0, 5)
-      : getEmployeeCheckoutTime(record.employee_code);
+      : getEmployeeCheckoutTime(record.employee_code, record);
 
     setPermissionMinutesInput(String(initialLatePerm));
     setEarlyPermissionMinutesInput(String(initialEarlyPerm));
@@ -280,7 +283,7 @@ export const ManualLateFinePage = () => {
     try {
       const authUser = JSON.parse(localStorage.getItem('scoto_auth_user') || '{}');
       const enteredBy = authUser.name || authUser.username || authUser.user_id || 'HR Admin';
-      const sched = getEmployeeCheckoutTime(record.employee_code);
+      const sched = getEmployeeCheckoutTime(record.employee_code, record);
       const earlyInfo = computeEarlyExit(record.last_out, sched, record.early_permission_minutes);
 
       await saveLateFineMutation.mutateAsync({
@@ -313,7 +316,7 @@ export const ManualLateFinePage = () => {
     try {
       const authUser = JSON.parse(localStorage.getItem('scoto_auth_user') || '{}');
       const enteredBy = authUser.name || authUser.username || authUser.user_id || 'HR Admin';
-      const sched = getEmployeeCheckoutTime(record.employee_code);
+      const sched = getEmployeeCheckoutTime(record.employee_code, record);
       const earlyInfo = computeEarlyExit(record.last_out, sched, record.early_permission_minutes);
       const earlyMins = record.early_exit_minutes || earlyInfo.earlyMinutes || 0;
       const lateMins = record.late_minutes || 0;
@@ -391,7 +394,7 @@ export const ManualLateFinePage = () => {
 
     try {
       // 1. Sync employee individually assigned closing time to state & database if changed
-      const prevClosing = getEmployeeCheckoutTime(selectedFineRecord.employee_code);
+      const prevClosing = getEmployeeCheckoutTime(selectedFineRecord.employee_code, selectedFineRecord);
       if (closingTime !== prevClosing) {
         const nextSettings = {
           ...shiftSettings,
@@ -445,7 +448,7 @@ export const ManualLateFinePage = () => {
         String(rec.employee_code || '').toLowerCase().includes(cleanSearch) ||
         String(rec.essl_employee_code || '').toLowerCase().includes(cleanSearch);
 
-      const sched = getEmployeeCheckoutTime(rec.employee_code);
+      const sched = getEmployeeCheckoutTime(rec.employee_code, rec);
       const earlyInfo = computeEarlyExit(rec.last_out, sched, rec.early_permission_minutes);
       const hasEarly = Boolean(rec.last_out && (rec.early_exit_minutes > 0 || earlyInfo.isEarly));
       const hasLate = Boolean(rec.first_in && rec.late_minutes > 0);
@@ -489,7 +492,7 @@ export const ManualLateFinePage = () => {
     let waivedCount = 0;
 
     dailyRecords.forEach((r) => {
-      const sched = getEmployeeCheckoutTime(r.employee_code);
+      const sched = getEmployeeCheckoutTime(r.employee_code, r);
       const earlyInfo = computeEarlyExit(r.last_out, sched, r.early_permission_minutes);
       const isEarly = Boolean(r.last_out && (r.early_exit_minutes > 0 || earlyInfo.isEarly));
       const isLate = Boolean(r.first_in && r.late_minutes > 0);
@@ -855,7 +858,7 @@ export const ManualLateFinePage = () => {
                 </tr>
               ) : (
                 filteredRecords.map((rec) => {
-                  const checkoutSched = getEmployeeCheckoutTime(rec.employee_code);
+                  const checkoutSched = getEmployeeCheckoutTime(rec.employee_code, rec);
                   const isSpecialShift = checkoutSched === '18:45';
                   const earlyInfo = computeEarlyExit(rec.last_out, checkoutSched, rec.early_permission_minutes);
                   const isLate = Boolean(rec.first_in && rec.late_minutes > 0);
@@ -882,7 +885,7 @@ export const ManualLateFinePage = () => {
                       <td className="px-3 py-3 text-center">
                         <button
                           type="button"
-                          onClick={(e) => toggleEmployeeShift(rec.employee_code, e)}
+                          onClick={(e) => toggleEmployeeShift(rec, e)}
                           title="Click to toggle between 7:30 PM (Standard Regular) and 6:45 PM (Designated Shift)"
                           className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold border cursor-pointer transition-colors ${
                             isSpecialShift

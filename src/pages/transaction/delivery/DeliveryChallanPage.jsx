@@ -103,12 +103,26 @@ export const DeliveryChallanPage = () => {
     InvoiceTotal: 0,
   });
 
+  const toInputDate = (val) => {
+    const fallback = new Date().toISOString().split('T')[0];
+    if (!val) return fallback;
+    const s = String(val).trim();
+    const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (isoMatch) {
+      return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+    }
+    const dmyMatch = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (dmyMatch) {
+      return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+    }
+    return fallback;
+  };
+
   const handleOpenAdd = () => {
     setEditingDeliveryNo(null);
     setNotification(null);
-    const nextNo = `DC-2026-${String(challans.length + 1).padStart(3, '0')}`;
     setFormHeader({
-      Deliveryno: nextNo,
+      Deliveryno: '',
       Deliverydate: new Date().toISOString().split('T')[0],
       Returntype: '1',
       TransType: 'Customer',
@@ -138,23 +152,36 @@ export const DeliveryChallanPage = () => {
   const handleOpenEdit = (c) => {
     setEditingDeliveryNo(c.Deliveryno);
     setNotification(null);
+    const rawRt = String(c.Returntype || '').trim();
+    const normalizedRt =
+      rawRt.toLowerCase() === 'returnable' ? '1' :
+      rawRt.toLowerCase() === 'non-returnable' ? '2' :
+      (rawRt || '1');
     setFormHeader({
       Deliveryno: c.Deliveryno,
-      Deliverydate: c.Deliverydate || new Date().toISOString().split('T')[0],
-      Returntype: c.Returntype || '1',
+      Deliverydate: toInputDate(c.Deliverydate),
+      Returntype: normalizedRt,
       TransType: c.TransType || 'Customer',
       Suppliername: c.Suppliername || '',
       SupplierInvoice: c.SupplierInvoice || '',
       Supplier_ref_no: c.Supplier_ref_no || '',
-      Supplier_ref_date: c.Supplier_ref_date || new Date().toISOString().split('T')[0],
+      Supplier_ref_date: toInputDate(c.Supplier_ref_date),
       Deliverymode: c.Deliverymode || 'Courier',
       purpose: c.purpose || '',
       GSTName: c.GSTName || 'GST 18%',
-      SGST_Per: Number(c.SGST_Per || 9),
-      CGST_Per: Number(c.CGST_Per || 9),
-      IGST_Per: Number(c.IGST_Per || 0),
+      SGST_Per: Number(c.SGST_Per ?? 9),
+      CGST_Per: Number(c.CGST_Per ?? 9),
+      IGST_Per: Number(c.IGST_Per ?? 0),
     });
     setGridItems(c.Items || []);
+    setCurrentRow({
+      Item: '',
+      HSN: '',
+      UOM: 'Pcs',
+      Qty: 1,
+      Rate: 0,
+      InvoiceTotal: 0,
+    });
     setViewMode('form');
   };
 
@@ -264,8 +291,14 @@ export const DeliveryChallanPage = () => {
                 <input
                   type="text"
                   value={formHeader.Deliveryno}
-                  readOnly
-                  className="w-full px-3 py-2 text-sm rounded-lg bg-slate-100 border border-slate-200 text-slate-900 font-mono font-bold"
+                  onChange={(e) => setFormHeader({ ...formHeader, Deliveryno: e.target.value })}
+                  readOnly={Boolean(editingDeliveryNo)}
+                  placeholder="Auto-generated if blank"
+                  className={`w-full px-3 py-2 text-sm rounded-lg border font-mono font-bold ${
+                    editingDeliveryNo
+                      ? 'bg-slate-100 border-slate-200 text-slate-900 cursor-not-allowed'
+                      : 'bg-slate-50 border-slate-200 text-slate-900'
+                  }`}
                 />
               </div>
 

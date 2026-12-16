@@ -58,13 +58,26 @@ export const DocumentPrintModal = ({
   const totalCGST = Number(documentData.TotalCGSTAmount ?? 0);
   const totalSGST = Number(documentData.TotalSGSTAmount ?? 0);
   const totalIGST = Number(documentData.TotalIGSTAmount ?? 0);
-  const roundOff = Number(documentData.RoundOff ?? 0);
+  const roundType = String(documentData.RoundType ?? documentData.RoundOffType ?? '').trim();
+  const rawRoundOff = Number(documentData.RoundOff ?? documentData.RoundOffVal ?? 0);
+  const signedRoundOff =
+    roundType === 'None'
+      ? 0
+      : roundType === 'Less'
+      ? -Math.abs(rawRoundOff)
+      : roundType === 'Add'
+      ? Math.abs(rawRoundOff)
+      : rawRoundOff;
   const grandTotal = Number(
-    documentData.FinalNetAmount ?? documentData.NetAmount ?? (totalItemAmount + totalCGST + totalSGST + totalIGST + roundOff)
+    documentData.FinalNetAmount ?? documentData.NetAmount ?? (totalItemAmount + totalCGST + totalSGST + totalIGST + signedRoundOff)
   );
 
-  const gstRate = items.length > 0 && items[0].GST ? Number(items[0].GST) : 18;
+  const rawGstRate = items.length > 0 && items[0].GST !== undefined && items[0].GST !== null && items[0].GST !== ''
+    ? parseFloat(String(items[0].GST).replace('%', '').trim())
+    : 18;
+  const gstRate = !isNaN(rawGstRate) ? rawGstRate : 18;
   const isInterState = totalIGST > 0;
+  const docSerials = documentData.Serials || [];
 
   // Terms and conditions
   const defaultTerms = [
@@ -480,6 +493,17 @@ export const DocumentPrintModal = ({
                             S/N: {it.SerialNo}
                           </div>
                         )}
+                        {docSerials
+                          .filter((s) => s.SerialNo && (!it.ProductType || s.ProductType === it.ProductType))
+                          .map((s) => s.SerialNo)
+                          .filter(Boolean).length > 0 && (
+                          <div className="text-[9px] text-slate-500 font-mono mt-0.5">
+                            Serials: {docSerials
+                              .filter((s) => s.SerialNo && (!it.ProductType || s.ProductType === it.ProductType))
+                              .map((s) => s.SerialNo)
+                              .join(', ')}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2 px-2 text-center font-mono border-r border-slate-900 text-slate-700">
                         {hsn}
@@ -556,11 +580,11 @@ export const DocumentPrintModal = ({
               </>
             )}
 
-            {roundOff !== 0 && (
+            {signedRoundOff !== 0 && (
               <div className="flex justify-between py-1 px-3 text-[10px]">
                 <span className="text-slate-600">Round Off:</span>
                 <span className="font-mono text-slate-800">
-                  {roundOff > 0 ? `+₹${roundOff.toFixed(2)}` : `-₹${Math.abs(roundOff).toFixed(2)}`}
+                  {signedRoundOff > 0 ? `+₹${signedRoundOff.toFixed(2)}` : `-₹${Math.abs(signedRoundOff).toFixed(2)}`}
                 </span>
               </div>
             )}

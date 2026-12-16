@@ -129,7 +129,11 @@ export const SalesInvoiceApprovalPage = () => {
         </div>
 
         {notification && (
-          <div className="mx-4 my-3 p-3 rounded-lg border bg-emerald-50 border-emerald-200 text-emerald-800 text-xs font-semibold">
+          <div className={`mx-4 my-3 p-3 rounded-lg border text-xs font-semibold ${
+            notification.type === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-800'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          }`}>
             {notification.message}
           </div>
         )}
